@@ -1,0 +1,16 @@
+[Unit]
+Description=Local KB Web UI + Worker
+After=network-online.target bge-embedding.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/dichters/shared_workspace/kb
+Environment=PATH=/home/dichters/shared_workspace/kb/.venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=KB_CONFIG=/home/dichters/.config/kb/config.yaml
+ExecStart=/home/dichters/shared_workspace/kb/.venv/bin/kb-web
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

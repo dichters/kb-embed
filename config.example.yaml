@@ -1,0 +1,31 @@
+# 本地知识库配置示例。复制到 ~/.config/kb/config.yaml 后按需修改。
+# 配置查找顺序：CLI --config / 环境变量 KB_CONFIG / ~/.config/kb/config.yaml
+
+# 数据目录（SQLite 元数据、LanceDB 索引、回收站、临时构建区）
+data_dir: ~/kb_data
+
+# 可下载 URL 的大小上限（字节）
+max_download_bytes: 104857600
+
+embedding:
+  # 复用现有 bge-small-zh-v1.5 NPU 服务
+  url: http://127.0.0.1:8000
+  model: bge-small-zh-v1.5
+  dim: 512
+  timeout: 60
+
+web:
+  host: 127.0.0.1
+  port: 8080
+  auth:
+    enabled: false
+    token: ""
+
+worker:
+  concurrency: 1
+  poll_interval: 1.0
+
+chunking:
+  first_max: 20
+  window: 120
+  backoff: 2
