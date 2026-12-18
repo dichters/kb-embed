@@ -133,3 +133,4 @@ def test_web_auth(tmp_path):
         r = client.get("/api/kbs", headers={"Authorization": "Bearer secret-token"})
         assert r.status_code == 200
         assert client.get("/").status_code == 200
+        assert client.get("/healthz").status_code == 200

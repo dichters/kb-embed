@@ -205,6 +205,11 @@ def create_app(config: Config | None = None, *, embedding_client=None) -> FastAP
 
     app.include_router(api)
 
+    @app.get("/healthz")
+    def healthz():
+        """Unauthenticated health probe for monitoring / systemd checks."""
+        return {"status": "ok", "version": __version__}
+
     dist_dir = Path(
         os.environ.get("KB_WEB_DIST")
         or (Path(__file__).resolve().parents[2] / "web" / "dist")
