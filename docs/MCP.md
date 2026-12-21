@@ -23,7 +23,7 @@
 - **共享存储**：MCP server 通过 `KB_CONFIG` / 默认配置文件访问与 `kb-web` 相同的数据目录（SQLite + LanceDB）
 - **异步模型**：`kb_import` 只提交任务；真正的构建由 **`kb-web` 进程里的 worker** 执行。查询、读取、状态查询直接读共享存储
 - **权限边界**：MCP 只提供建库 + 查询 + 读取；**不提供删除、不改 `name`/`summary`**（这些只在 WebUI）
-- **不做的事情**：不调用 LLM 生成回答；不直接粘贴文本入库；不做 OCR；`kb_query` 只返回检索到的文本块
+- **不做的事情**：不调用 LLM 生成回答；不直接粘贴文本入库；独立图片文件不直接支持（PDF 扫描件/无文字层由服务端 Indra OCR 自动处理）；`kb_query` 只返回检索到的文本块
 
 > 典型部署：同机运行 `kb-web`（WebUI + worker）和 embedding 服务；MCP 进程由各客户端的对话按需启动。
 
@@ -274,7 +274,7 @@ kb_list result:
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `source_type` | string | 是 | `"path"`（本地文件绝对路径）或 `"url"`（可下载 URL） |
-| `source` | string | 是 | 绝对路径或 http/https URL |
+| `source` | string | 是 | 绝对路径或 http/https URL（PDF 支持文本层与扫描件 OCR） |
 | `name` | string | 是 | 知识库名称，不能为空 |
 | `summary` | string | 是 | 库摘要；字段必须传，值可为空字符串（空则构建完成后停在 `pending_summary`） |
 | `keep_source` | boolean | 否 | 是否在库目录保存原始文件，默认 `false` |

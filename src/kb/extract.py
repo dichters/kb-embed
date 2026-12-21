@@ -6,6 +6,7 @@ import hashlib
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlparse
 
 import httpx
@@ -15,6 +16,10 @@ from .errors import (
     KBValidationError,
     UnsupportedFileError,
 )
+from . import ocr as ocr_support
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .config import OcrConfig
 
 SUPPORTED_TYPES = ("pdf", "html", "md", "txt")
 EXT_TO_TYPE = {
@@ -157,36 +162,62 @@ def _extract_pdf_with_pypdf(path: Path) -> str:
         raise ExtractionError(f"PDF 文本提取失败: {exc}") from exc
 
 
-def extract_pdf(path: Path) -> str:
-    """Extract PDF text: pypdfium2 first, then pdftotext, then pypdf."""
+def extract_pdf(path: Path, ocr_config: "OcrConfig | None" = None) -> str:
+    """Extract PDF text.
+
+    Default: fast text-layer extraction (pypdfium2 -> pdftotext -> pypdf);
+    when OCR is enabled and the text layer is empty/shorter than
+    ``ocr.min_text_chars`` (or ``ocr.mode == 'always'``), fall back to Indra
+    OCR (CPU-only).
+    """
+    use_ocr = bool(ocr_config is not None and ocr_config.enabled)
+
+    if use_ocr and ocr_config.mode == "always":
+        try:
+            text = ocr_support.extract_pdf_with_indra(path, ocr_config)
+            if text.strip():
+                return text
+        except Exception as exc:  # noqa: BLE001
+            raise ExtractionError(f"Indra OCR 提取失败: {exc}") from exc
+        raise ExtractionError("Indra OCR 未提取到文字")
+
+    threshold = ocr_config.min_text_chars if use_ocr and ocr_config else 1
     errors: list[str] = []
-    try:
-        text = _extract_pdf_with_pdfium(path)
-        if text.strip():
+    best_text = ""
+    for extractor in (
+        _extract_pdf_with_pdfium,
+        _extract_pdf_with_pdftotext,
+        _extract_pdf_with_pypdf,
+    ):
+        try:
+            text = extractor(path)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+            continue
+        if not text or not text.strip():
+            continue
+        if len(text.strip()) > len(best_text.strip()):
+            best_text = text
+        if len(text.strip()) >= threshold:
             return text
-    except Exception as exc:  # noqa: BLE001
-        errors.append(str(exc))
 
-    try:
-        text = _extract_pdf_with_pdftotext(path)
-        if text and text.strip():
-            return text
-    except Exception as exc:  # noqa: BLE001
-        errors.append(str(exc))
+    if use_ocr:
+        try:
+            ocr_text = ocr_support.extract_pdf_with_indra(path, ocr_config)
+            if ocr_text.strip():
+                return ocr_text
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"OCR: {exc}")
 
-    try:
-        text = _extract_pdf_with_pypdf(path)
-        if text.strip():
-            return text
-    except Exception as exc:  # noqa: BLE001
-        errors.append(str(exc))
+    if best_text.strip():
+        return best_text
 
-    detail = f"；最后错误: {errors[-1]}" if errors else ""
-    raise ExtractionError(
-        "PDF 未提取到文字（可能是扫描版 PDF；本期不支持 OCR，请提供文字版"
-        + detail
-        + "）"
-    )
+    if use_ocr:
+        message = "PDF 未提取到文字（文本层为空，Indra OCR 也未能提取）"
+    else:
+        message = "PDF 未提取到文字（可能是扫描版 PDF；可启用 ocr.enabled 使用 Indra OCR）"
+    detail = f"；错误: {errors[-1]}" if errors else ""
+    raise ExtractionError(message + detail)
 
 
 def extract_html(path: Path) -> str:
@@ -203,10 +234,10 @@ def extract_html(path: Path) -> str:
     return extracted
 
 
-def extract_text(path: Path, file_type: str) -> str:
+def extract_text(path: Path, file_type: str, ocr_config: "OcrConfig | None" = None) -> str:
     path = Path(path)
     if file_type == "pdf":
-        raw = extract_pdf(path)
+        raw = extract_pdf(path, ocr_config)
     elif file_type == "html":
         raw = extract_html(path)
     elif file_type in ("md", "txt"):

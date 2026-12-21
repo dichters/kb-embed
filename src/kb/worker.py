@@ -58,7 +58,7 @@ class Worker:
         try:
             source_path = self._resolve_source_file(row)
 
-            text = extract_text(source_path, row["file_type"])
+            text = extract_text(source_path, row["file_type"], ocr_config=config.ocr)
             chunks = chunk_text(
                 text,
                 step1_max=config.chunk_first_max,

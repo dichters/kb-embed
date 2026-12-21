@@ -29,3 +29,15 @@ chunking:
   first_max: 20
   window: 120
   backoff: 2
+
+# PDF OCR（扫描件/无文字层 PDF；使用 CPU 的 Indra OCR）
+ocr:
+  enabled: true
+  # fallback: 先试 PDF 文本层，文本为空或少于 min_text_chars 时才 OCR
+  # always:   所有 PDF 走 Indra（文本层可用则读文本层，否则 OCR）
+  mode: fallback
+  threads: 2
+  dpi: 200
+  math: false
+  model_dir: ""
+  min_text_chars: 1

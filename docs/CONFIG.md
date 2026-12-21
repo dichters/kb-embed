@@ -39,6 +39,15 @@ chunking:
   first_max: 20                  # 第一轮短块上限（字符）
   window: 120                    # 第二轮窗口（累计首次超过后停止）
   backoff: 2                     # 第二轮回退的短块数（重叠）
+
+ocr:                             # PDF 扫描件/无文字层 OCR（CPU，Indra OCR）
+  enabled: true
+  mode: fallback                 # fallback | always
+  threads: 2                     # Indra/ONNX Runtime 线程数
+  dpi: 200                       # PDF 渲染 DPI
+  math: false                    # 是否加载/使用数学公式模型（会增加下载与耗时）
+  model_dir: ""                  # 本地 Indra 模型目录；为空则用 HF 缓存/自动下载
+  min_text_chars: 1              # 文本层少于该字符数时触发 OCR（mode=fallback）
 ```
 
 ### 字段说明
@@ -57,6 +66,15 @@ chunking:
   - `first_max`（默认 20）：第一轮短块 ≤ 该值
   - `window`（默认 120）：第二轮累计**首次超过**该值后停止（块可能略大于 120）
   - `backoff`（默认 2）：下一块起点回退的短块数（0 表示不重叠）
+- **`ocr.*`**：PDF 扫描件 OCR（基于 CPU 的 Indra OCR；`indra-ocr` 已列为项目依赖）。
+  - `enabled`（默认 `true`）：是否启用 OCR 回退；`false` 时扫描件 PDF 会失败（保持旧行为）
+  - `mode`：`fallback`（默认）先用 pypdfium2/pdftotext/pypdf 读文本层，文本为空或长度 < `min_text_chars` 时再用 Indra OCR；`always` 所有 PDF 交给 Indra（其 `auto` 模式：文本层可用则读文本层，否则 OCR）
+  - `threads`（默认 2）：Indra / ONNX Runtime 线程数（CPU，不占 NPU）
+  - `dpi`（默认 200）：PDF 渲染 DPI；越高越准但越慢
+  - `math`（默认 `false`）：是否启用数学公式模型（会额外下载/耗时；普通说明书建议保持关闭）
+  - `model_dir`（默认空）：指向本地 Indra 模型目录（离线/内网部署时使用）；为空时使用 HuggingFace 缓存并在首次使用时自动下载（约 110MB，受 `HF_ENDPOINT` 等 HF 环境变量影响）
+  - `min_text_chars`（默认 1）：`mode=fallback` 下文本层少于该长度时触发 OCR（默认仅在文本层为空时 OCR）
+  - OCR 相关环境变量（可选）：`HF_ENDPOINT` 可换下载源；`INDRA_OCR_MODEL_DIR` 为 Indra 自带的模型目录回退环境变量（优先使用配置里的 `model_dir`）
 
 ## 数据目录结构
 
@@ -74,7 +92,7 @@ chunking:
 
 - `meta.db` 保持 SQLite WAL；写操作跨进程用 `<data_dir>/.write.lock` 串行化。
 - `catalog.lance` 只收录 `status='ready'` 且未进回收站的库；它是**可重建的派生索引**（任何变更会从 SQLite 重建）。
-- `allow source: keep_source=false` 时原始文件不会被拷贝到库目录；但 CLI 的源路径本身不会被知识库删除。
+- `keep_source=false` 时原始文件不会被拷贝到库目录；但 CLI 的源路径本身不会被知识库删除。
 
 ## Embedding 服务契约（现有 bge 服务）
 

@@ -54,7 +54,7 @@ kb import \
 ```
 
 - `--source-type`：`path`（本地文件绝对路径）或 `url`（http/https）
-- `--source`：路径**必须为绝对路径**；URL 会被同步下载（大小上限见 `max_download_bytes`）
+- `--source`：路径**必须为绝对路径**；URL 会被同步下载（大小上限见 `max_download_bytes`）；PDF 支持文本层与扫描件 OCR
 - `--name`：必填，非空
 - `--summary`：字段必填，允许 `--summary ""`
 - `--keep-source`：可选，是否在库目录保存原始文件（默认不保存）

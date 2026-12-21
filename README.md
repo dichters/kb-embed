@@ -26,7 +26,7 @@
 - **异步建库**：`import` 立即返回 `kb_id`；后台 worker 执行提取 → 切块 → embedding → 建索引
 - **状态机**：`building` → `ready`（已有 summary）或 `pending_summary`（summary 为空）→ 后续可在 WebUI 补 summary 后转 `ready`；失败为 `failed`
 - **去重**：文件类型 + md5；`building` / `pending_summary` / `ready` 视为已存在；`failed` 与回收站不算
-- **支持格式**：PDF（pypdfium2 首选，回退 `pdftotext` / `pypdf`）、HTML（trafilatura）、Markdown、TXT
+- **支持格式**：PDF（文本层优先 pypdfium2 → `pdftotext` → `pypdf`；扫描件/无文字层自动走 CPU 的 **Indra OCR**）、HTML（trafilatura）、Markdown、TXT
 - **输入来源**：本地文件**绝对路径**、可下载 URL；WebUI 支持上传文件或填 URL；不接受直接粘贴正文
 - **权限边界**：删除、修改 `name` / `summary` 仅限 WebUI；CLI/MCP 只负责建库、查状态、读取、检索
 - **回收站**：删除后进回收站，可恢复或彻底删除
@@ -40,6 +40,7 @@
 - Node.js 18+（仅构建 Web 前端需要；已构建的 `web/dist` 可直接使用）
 - 运行中的 embedding 服务，默认 `http://127.0.0.1:8000`，模型 bge-small-zh-v1.5，dim=512
   - 需提供 `GET /health` 与 `POST /embed`（`{"texts": [...], "type": "query"|"passage"}`，单次最多 64 条）
+- 扫描件 PDF OCR 使用 [Indra OCR](https://github.com/datalab-to/indra)（`uv sync` 已安装，CPU 运行，不占 NPU）；首次 OCR 会自动下载约 110MB 模型到 HuggingFace 缓存，也可以用配置 `ocr.model_dir` 指向本地模型目录
 
 ### 1. 安装依赖并构建前端
 
@@ -128,6 +129,7 @@ kb/
 │   ├── db.py               # SQLite 元数据（唯一数据源）
 │   ├── chunking.py         # 两步切块 two-step-overlap-v2
 │   ├── extract.py          # PDF/HTML/MD/TXT 提取 + URL 下载
+│   ├── ocr.py              # Indra OCR 集成（扫描件 PDF，CPU）
 │   ├── embedding.py        # bge embedding 服务客户端
 │   ├── vectorstore.py      # LanceDB chunks 索引 + catalog FTS
 │   ├── worker.py           # 异步构建 worker
@@ -167,7 +169,7 @@ kb/
 uv run pytest -q
 ```
 
-当前测试覆盖：切块规则、状态流转、去重、空摘要、失败与重试、回收站、中断恢复、URL 导入、HTML/PDF 提取、Web API 与鉴权等。
+当前测试覆盖：切块规则、状态流转、去重、空摘要、失败与重试、回收站、中断恢复、URL 导入、HTML/PDF 提取、OCR 回退、Web API 与鉴权等。
 
 ## 关键行为速览
 
@@ -178,6 +180,7 @@ uv run pytest -q
 - **失败库**不参与去重，再次导入同文件会新建库
 - **查询限制**：`find` / `query` 只能看到 `ready` 库；`list` 返回全部未删除库（含各状态）
 - **embedding 不可用**时 `query` 直接报错，不做纯 FTS 降级
+- **PDF OCR**：默认 `ocr.mode: fallback`，仅当 PDF 文本层为空/过短时调用 Indra OCR；可设 `ocr.enabled: false` 关闭或 `ocr.mode: always` 全部走 Indra；OCR 模型首次使用下载并缓存（见 [CONFIG.md](docs/CONFIG.md)）
 - **CLI / MCP 不提供删除与编辑**；这些操作只在 WebUI
 
 更详细的模块、状态机与存储说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 [docs/DESIGN.md](docs/DESIGN.md)。
