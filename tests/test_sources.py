@@ -66,7 +66,7 @@ def test_url_import_and_staging_cleanup(tmp_path):
         assert svc.status(kb_id)["status"] == "ready"
         assert not (cfg.staging_dir / kb_id).exists()
 
-        hits = svc.query(kb_id, "故障代码E1", 2)
+        hits = svc.query(kb_id, "故障代码E1", 2)["results"]
         assert hits
 
         dup = svc.import_kb("url", url, "重复", "重复")
@@ -134,5 +134,5 @@ def test_pdf_import_with_pypdfium2(tmp_path):
     assert worker.process_next_job() is True
     st = svc.status(res["kb_id"])
     assert st["status"] == "ready", st
-    hits = svc.query(res["kb_id"], "E1", 2)
+    hits = svc.query(res["kb_id"], "E1", 2)["results"]
     assert hits and "E1" in hits[0]["text"]

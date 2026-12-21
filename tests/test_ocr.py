@@ -128,7 +128,7 @@ def test_worker_uses_ocr_fallback(tmp_path, monkeypatch):
     assert st["status"] == "ready", st
     info = svc.get_kb(res["kb_id"])
     assert info["chunk_count"] >= 1
-    assert svc.query(res["kb_id"], "故障代码E1", 2)
+    assert svc.query(res["kb_id"], "故障代码E1", 2)["results"]
 
 
 def test_load_config_ocr(tmp_path):

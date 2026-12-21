@@ -2,6 +2,8 @@
 
 `kb-mcp` 是一个 **stdio** MCP server，把本地知识库的查询/建库能力暴露给任何支持 MCP 的智能体（Claude Code、Cursor、VS Code、Hermes 等）。它不启动网络端口，由客户端按需拉起子进程，通过 stdin/stdout 通信。
 
+> **推荐接入方式：CLI + [skills/kb/SKILL.md](../skills/kb/SKILL.md)**。MCP 是可选的结构化调用层，适合已接入 MCP 的客户端；两条路径共用同一核心服务，返回字段对齐（含 confidence、kb_meta、context 等）。
+
 ## 目录
 
 - [1. 它是什么、能做什么](#1-它是什么能做什么)
@@ -22,7 +24,7 @@
 - **工具**：`kb_import`、`kb_status`、`kb_list`、`kb_find`、`kb_query`、`kb_get`
 - **共享存储**：MCP server 通过 `KB_CONFIG` / 默认配置文件访问与 `kb-web` 相同的数据目录（SQLite + LanceDB）
 - **异步模型**：`kb_import` 只提交任务；真正的构建由 **`kb-web` 进程里的 worker** 执行。查询、读取、状态查询直接读共享存储
-- **权限边界**：MCP 只提供建库 + 查询 + 读取；**不提供删除、不改 `name`/`summary`**（这些只在 WebUI）
+- **权限边界**：MCP 只提供建库 + 查询 + 读取；**不提供删除、不改 `name`/`summary`/`doc_version`**（这些只在 WebUI；`doc_version` 可在 `kb_import` 时传入）
 - **不做的事情**：不调用 LLM 生成回答；不直接粘贴文本入库；独立图片文件不直接支持（PDF 扫描件/无文字层由服务端 Indra OCR 自动处理）；`kb_query` 只返回检索到的文本块
 
 > 典型部署：同机运行 `kb-web`（WebUI + worker）和 embedding 服务；MCP 进程由各客户端的对话按需启动。
@@ -192,6 +194,14 @@ kb_list result:
 
 > 该脚本会访问配置中的数据目录（即使只调用 `kb_list` 也会初始化 SQLite），请确认配置正确。
 
+### 方法 A2：`kb-mcp --check` 自检
+
+```bash
+/ABS/PATH/TO/kb/.venv/bin/kb-mcp --check
+```
+
+检查配置可加载、embedding 服务可达、数据目录存在且可写、LanceDB/catalog 可打开、各库状态及 ready 库索引；每行一项（✓/✗），全部通过 exit 0，否则 exit 1。正常 MCP 运行时不要传 `--check`。
+
 ### 方法 B：在客户端里检查
 
 - 工具列表中应出现上述 6 个工具
@@ -214,14 +224,14 @@ kb_list result:
 
 ### 5.1 先找库：`kb_find` 或 `kb_list`
 
-- **`kb_find(query)`**：第一步选库，`query` 必填，只对 `ready` 库的 `name+summary` 做 FTS，返回候选库及摘要，供模型选择。
+- **`kb_find(query)`**：第一步选库，`query` 必填，只对 `ready` 库的 `name+summary` 做 FTS，返回 `{results, confidence, reason}` envelope，供模型选择；`confidence` 用 top1 的 FTS 分数判定。
 - **`kb_list()`**：列出所有未删除库（含 `building`/`pending_summary`/`failed`/`ready`），带状态；用于发现、查看进度、排查问题。
 
 > `kb_find` 没有“空 query 返回全部”的用法；要全部列表用 `kb_list`。
 
 ### 5.2 没有合适的库：`kb_import` + 轮询 `kb_status`
 
-1. 调用 `kb_import(source_type="path"|"url", source=..., name=..., summary=..., keep_source=False)`
+1. 调用 `kb_import(source_type="path"|"url", source=..., name=..., summary=..., keep_source=False, doc_version=None)`
 2. 返回 `{"kb_id": "...", "status": "building", "duplicate": false}`
 3. 轮询 `kb_status(kb_id)` 直到状态为 `ready` / `pending_summary` / `failed`：
    - `ready` → 可查询
@@ -233,29 +243,44 @@ kb_list result:
 
 ```json
 // 参数
-{"kb_id": "<kb_id>", "query": "故障代码 E1 怎么解决", "topk": 5}
+{"kb_id": "<kb_id>", "query": "故障代码 E1 怎么解决", "topk": 5, "context": 0}
 
 // 返回（示例）
-[
-  {
-    "text": "滚筒洗衣机故障代码E1表示进水超时。请检查进水阀和进水管。",
-    "chunk_index": 0,
-    "score": 0.0327,
+{
+  "results": [
+    {
+      "text": "滚筒洗衣机故障代码E1表示进水超时。请检查进水阀和进水管。",
+      "chunk_index": 0,
+      "score": 0.0327,
+      "kb_id": "20261218_095651_98ebafc7",
+      "name": "测试说明书",
+      "vector_similarity": 0.5522
+    }
+  ],
+  "confidence": "high",
+  "reason": null,
+  "kb_meta": {
     "kb_id": "20261218_095651_98ebafc7",
-    "name": "测试说明书"
+    "name": "测试说明书",
+    "source_doc": "manual.pdf",
+    "doc_version": "v1.2",
+    "imported_at": "2026-12-18T09:56:51+08:00",
+    "kb_updated_at": "2026-12-18T09:56:51+08:00"
   }
-]
+}
 ```
 
 - `query` 写成自然语言问题即可，不需要特殊关键词；知识库内部做混合检索。
-- `score` 是 RRF 融合的相关度分数（不是概率/置信度），只用于排序参考。
+- `score` 是 RRF 融合的相关度分数（不是概率/置信度），只用于排序参考；`confidence` 基于 top1 的 `vector_similarity`（向量余弦）判定；results **不做阈值过滤**，`confidence=none` 时也可能有低分命中。
+- `context` 可选（0–50，默认 0）；>0 时每条 result 带 `context_before`/`context_after`（前后各 N 块，升序，跨命中全局去重但主命中保留）。
 - 结果只来自**单个指定库**；跨设备/多文档请先分别在 `kb_find` 中找候选，再对每个候选库调用 `kb_query`。
 - 库状态不是 `ready` 会报错 `KB_NOT_READY`。
 
 ### 5.4 常见 agent 行为约定
 
 - 回答时引用返回的 `text` 块；`chunk_index` 是文档内顺序号，可用于区分块。
-- 不要试图通过 MCP 删除库或改名称/摘要——会得到工具错误；请在 WebUI 操作。
+- 不要试图通过 MCP 删除库或改名称/摘要/`doc_version`——会得到工具错误；请在 WebUI 操作（`doc_version` 可在 `kb_import` 时传入）。
+- 先看 envelope 的 `confidence`：`none` 不要当作 answer，`low` 需谨慎；`results` 永远保留原始 topk，不等于“没结果”。
 - 建库是异步的，不要假设 `kb_import` 返回后立刻可查。
 - 同一文件重复导入不会重建（`duplicate=true`）；需要重建时请换文件内容或先在 WebUI 删除/移入回收站（回收站不算去重）。
 
@@ -278,6 +303,7 @@ kb_list result:
 | `name` | string | 是 | 知识库名称，不能为空 |
 | `summary` | string | 是 | 库摘要；字段必须传，值可为空字符串（空则构建完成后停在 `pending_summary`） |
 | `keep_source` | boolean | 否 | 是否在库目录保存原始文件，默认 `false` |
+| `doc_version` | string\|null | 否 | 文档版本；空串归一为 `null`；超过 200 字符截断 |
 
 **返回**：`{"kb_id": "…", "status": "building", "duplicate": false}`
 
@@ -292,7 +318,8 @@ kb_list result:
   "source": "/home/me/manuals/washer.pdf",
   "name": "XX洗衣机说明书",
   "summary": "涵盖安装、洗涤程序、故障代码E1-E8、清洁保养",
-  "keep_source": false
+  "keep_source": false,
+  "doc_version": "v1.2"
 }
 ```
 
@@ -314,7 +341,7 @@ kb_list result:
 
 **参数**：无。
 
-**返回**：`[{"kb_id","name","summary","status"}]`
+**返回**：`[{"kb_id","name","summary","status","chunk_count","source_doc","doc_version","updated_at"}]`
 
 ### `kb_find`
 
@@ -324,7 +351,7 @@ kb_list result:
 |---|---|---|---|
 | `query` | string | 是 | 查询词/问题；不能为空 |
 
-**返回**：`[{"kb_id","name","summary","score"}]`，按 score 降序；无匹配返回 `[]`。只含 `ready` 库。
+**返回**：envelope `{"results": [{"kb_id","name","summary","score"}], "confidence": "high|low|none", "reason": ...}`；按 score 降序，只含 `ready` 库。**results 不过滤**；top1 低于 `confidence.find.low_threshold` 时 confidence=none，但仍返回低分 results（无匹配时 results=[]）。不返回 `kb_meta`。
 
 ### `kb_query`
 
@@ -335,8 +362,9 @@ kb_list result:
 | `kb_id` | string | 是 | 目标库 id |
 | `query` | string | 是 | 查询内容 |
 | `topk` | int | 否 | 返回条数，默认 `5`；必须为正整数 |
+| `context` | int | 否 | 前后各 N 块上下文，0–50，默认 0 |
 
-**返回**：`[{"text","chunk_index","score","kb_id","name"}]`
+**返回**：envelope `{"results": [{"text","chunk_index","score","kb_id","name","vector_similarity", ...}], "confidence", "reason", "kb_meta"}`；`confidence` 由 top1 的 `vector_similarity` 与 `confidence.query` 阈值决定；results 不做阈值过滤；`context>0` 时带 `context_before`/`context_after`。
 
 **错误**：`NOT_FOUND`；`KB_NOT_READY`（库不是 ready）；`EMBEDDING_FAILED`（embedding 服务不可用或维度异常）；`INVALID`。
 
@@ -348,7 +376,7 @@ kb_list result:
 |---|---|---|---|
 | `kb_id` | string | 是 | 知识库 id |
 
-**返回字段**：`kb_id`、`name`、`summary`、`status`、`source_type`、`source_ref`、`source_name`、`file_type`、`file_size`、`chunk_count`、`keep_source`、`created_at`、`updated_at`、`completed_at`、`error`。
+**返回字段**：`kb_id`、`name`、`summary`、`status`、`source_type`、`source_ref`、`source_name`、`file_type`、`file_size`、`chunk_count`、`keep_source`、`created_at`、`updated_at`、`completed_at`、`error`，以及 `doc_version`、`source_doc`、`imported_at`、`kb_updated_at` 等别名（保留原字段名）。
 
 ---
 

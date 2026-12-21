@@ -1,6 +1,6 @@
 # WebUI 与 Web API
 
-WebUI 是知识库的**管理入口**，也是唯一可以修改 `name`/`summary`、删除/恢复库的地方。后端同时托管后台 worker。
+WebUI 是知识库的**管理入口**，也是唯一可以修改 `name`/`summary`/`doc_version`、删除/恢复库的地方。后端同时托管后台 worker。
 
 - 后端：FastAPI（`kb-web`）
 - 前端：Vue 3 + Vite（`web/`，构建产物 `web/dist`，由 FastAPI 托管）
@@ -35,8 +35,8 @@ cd web && npm run dev   # Vite 默认 5173，/api 代理到 127.0.0.1:8080
 | 页面/区域 | 功能 |
 |---|---|
 | 知识库列表 | 展示全部未删除库（`building`/`pending_summary`/`ready`/`failed`）、名称、摘要、id；自动每 4 秒刷新状态 |
-| 新建库 | 上传文件（PDF/HTML/MD/TXT）或填写可下载 URL；填 `name`、`summary`（可空）、`keep_source`；提交后异步构建 |
-| 详情 | 查看 id、状态、来源、块数、时间、错误信息；编辑 `name`/`summary`；检索测试（输入 query + topk）；删除（移入回收站） |
+| 新建库 | 上传文件（PDF/HTML/MD/TXT）或填写可下载 URL；填 `name`、`summary`（可空）、`doc_version`（可选）、`keep_source`；提交后异步构建 |
+| 详情 | 查看 id、状态、来源、版本、块数、时间、错误信息；编辑 `name`/`summary`/`doc_version`；检索测试（输入 query + topk，显示 confidence/kb_meta/vector_similarity）；删除（移入回收站） |
 | 回收站 | 查看已删除库；恢复；彻底删除（不可恢复） |
 
 关键交互规则：
@@ -97,7 +97,9 @@ Base URL：`http://<web.host>:<web.port>`（默认 `http://127.0.0.1:8080`）。
 ```json
 [
   {"kb_id": "20261218_095651_98ebafc7", "name": "测试说明书",
-   "summary": "涵盖故障代码E1和清洁保养", "status": "ready"}
+   "summary": "涵盖故障代码E1和清洁保养", "status": "ready",
+   "chunk_count": 3, "source_doc": "manual.pdf", "doc_version": "v1.2",
+   "updated_at": "2026-12-18T09:56:51+08:00"}
 ]
 ```
 
@@ -110,6 +112,7 @@ Base URL：`http://<web.host>:<web.port>`（默认 `http://127.0.0.1:8080`）。
 | `name` | 是 | 知识库名称 |
 | `summary` | 是 | 摘要（可为空字符串） |
 | `keep_source` | 否 | `true`/`false`，默认 false |
+| `doc_version` | 否 | 文档版本；可选，空串归一为 null，超过 200 字符截断 |
 | `file` | 二选一 | 上传的文件（PDF/HTML/MD/TXT；PDF 扫描件会自动 OCR） |
 | `url` | 二选一 | 可下载的 http/https URL |
 
@@ -147,19 +150,19 @@ curl -X POST http://127.0.0.1:8080/api/kbs/import \
 
 ### `GET /api/kbs/{kb_id}`
 
-返回知识库详情（字段同 MCP `kb_get`）：`kb_id`、`name`、`summary`、`status`、`source_type`、`source_ref`、`source_name`、`file_type`、`file_size`、`chunk_count`、`keep_source`、`created_at`、`updated_at`、`completed_at`、`error`。
+返回知识库详情（字段同 MCP `kb_get`）：`kb_id`、`name`、`summary`、`status`、`source_type`、`source_ref`、`source_name`、`file_type`、`file_size`、`chunk_count`、`keep_source`、`created_at`、`updated_at`、`completed_at`、`error`，以及 `doc_version`、`source_doc`、`imported_at`、`kb_updated_at` 等别名。
 
 回收站中的 id 返回 404。
 
 ### `PATCH /api/kbs/{kb_id}`
 
-修改 `name` 和/或 `summary`（JSON body，至少提供一个）：
+修改 `name`、`summary` 和/或 `doc_version`（JSON body，至少提供一个）：
 
 ```bash
 curl -X PATCH http://127.0.0.1:8080/api/kbs/<kb_id> \
   -H "X-KB-Token: $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name":"新名称","summary":"新的摘要"}'
+  -d '{"name":"新名称","summary":"新的摘要","doc_version":"v2"}'
 ```
 
 状态规则：
@@ -168,6 +171,7 @@ curl -X PATCH http://127.0.0.1:8080/api/kbs/<kb_id> \
 - `ready` + 清空 summary → `pending_summary`（从 catalog 移除）
 - 其他状态（`building`/`failed`）只修改字段，不改状态（`building` 期间提前填的 summary 会在构建收尾时生效）
 - 名称/摘要变化会同步刷新 catalog FTS
+- `doc_version` 可编辑，空串/`null` 表示清空；它不触发状态变化也不影响 catalog
 
 返回更新后的详情对象。
 
@@ -204,19 +208,31 @@ curl -X PATCH http://127.0.0.1:8080/api/kbs/<kb_id> \
 在指定 ready 库内执行混合检索。JSON body：
 
 ```json
-{"kb_id": "20261218_095651_98ebafc7", "query": "故障代码 E1 怎么解决", "topk": 5}
+{"kb_id": "20261218_095651_98ebafc7", "query": "故障代码 E1 怎么解决", "topk": 5, "context": 0}
 ```
 
-返回与 MCP `kb_query` 相同的结果数组：
+返回与 MCP `kb_query` 相同的 envelope：
 
 ```json
-[
-  {"text": "...", "chunk_index": 0, "score": 0.0328,
-   "kb_id": "20261218_095651_98ebafc7", "name": "测试说明书"}
-]
+{
+  "results": [
+    {"text": "...", "chunk_index": 0, "score": 0.0328,
+     "kb_id": "20261218_095651_98ebafc7", "name": "测试说明书",
+     "vector_similarity": 0.5522}
+  ],
+  "confidence": "high",
+  "reason": null,
+  "kb_meta": {
+    "kb_id": "20261218_095651_98ebafc7", "name": "测试说明书",
+    "source_doc": "manual.pdf", "doc_version": "v1.2",
+    "imported_at": "...", "kb_updated_at": "..."
+  }
+}
 ```
 
 - `topk` 默认 5，必须为正整数
+- `context` 默认 0（0–50）；>0 时每条 result 带 `context_before`/`context_after`
+- results 不做阈值过滤；`confidence=none` 时可能仍返回低分结果；WebUI 会显示 confidence 并在 none 时提示“未找到高置信内容”
 - 库不是 `ready` → 409 `KB_NOT_READY`
 - embedding 服务不可用 → 502 `EMBEDDING_FAILED`（不降级）
 

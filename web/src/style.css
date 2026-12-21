@@ -162,6 +162,9 @@ tr:last-child td { border-bottom: 0; }
 .badge.building { background: var(--info-bg); color: var(--info-fg); }
 .badge.pending_summary { background: var(--warn-bg); color: var(--warn-fg); }
 .badge.failed { background: var(--err-bg); color: var(--err-fg); }
+.badge.high { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.low { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.none { background: var(--err-bg); color: var(--err-fg); }
 
 .alert {
   padding: 9px 12px;

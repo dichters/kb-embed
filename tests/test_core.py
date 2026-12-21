@@ -88,21 +88,29 @@ def test_import_build_ready_and_query(env):
     listed = env.svc.list_kbs()
     assert any(x["kb_id"] == kb_id and x["status"] == "ready" for x in listed)
 
-    found = env.svc.find("故障代码")
+    found_env = env.svc.find("故障代码")
+    assert found_env["confidence"] in ("high", "low", "none")
+    found = found_env["results"]
     assert any(x["kb_id"] == kb_id for x in found)
     hit = next(x for x in found if x["kb_id"] == kb_id)
     assert hit["name"] == "测试说明书"
     assert hit["summary"] == "涵盖故障代码E1和清洁保养"
     assert isinstance(hit["score"], float)
 
-    results = env.svc.query(kb_id, "故障代码 E1", topk=3)
+    query_env = env.svc.query(kb_id, "故障代码 E1", topk=3)
+    assert query_env["confidence"] in ("high", "low", "none")
+    assert query_env["kb_meta"]["kb_id"] == kb_id
+    results = query_env["results"]
     assert results
     for item in results:
-        assert set(item) == {"text", "chunk_index", "score", "kb_id", "name"}
+        assert set(item) == {
+            "text", "chunk_index", "score", "kb_id", "name", "vector_similarity"
+        }
         assert item["kb_id"] == kb_id
         assert item["name"] == "测试说明书"
         assert isinstance(item["chunk_index"], int)
         assert isinstance(item["score"], float)
+        assert 0.0 <= item["vector_similarity"] <= 1.0
     assert any("E1" in item["text"] for item in results)
 
     fake_kinds = [c[0] for c in env.fake.calls]
@@ -123,19 +131,19 @@ def test_empty_summary_pending_then_ready(env):
 
     assert env.svc.status(kb_id)["status"] == "pending_summary"
     assert env.svc.status(kb_id)["completed_at"] is None
-    assert env.svc.find("故障代码") == []
+    assert env.svc.find("故障代码")["results"] == []
     with pytest.raises(StateError):
         env.svc.query(kb_id, "故障代码")
 
     updated = env.svc.update_kb(kb_id, summary="补充摘要：故障代码与保养")
     assert updated["status"] == "ready"
     assert updated["completed_at"]
-    assert any(x["kb_id"] == kb_id for x in env.svc.find("故障代码"))
+    assert any(x["kb_id"] == kb_id for x in env.svc.find("故障代码")["results"])
 
     # clearing summary makes it incomplete again and removes it from find
     updated = env.svc.update_kb(kb_id, summary="")
     assert updated["status"] == "pending_summary"
-    assert env.svc.find("故障代码") == []
+    assert env.svc.find("故障代码")["results"] == []
     with pytest.raises(StateError):
         env.svc.query(kb_id, "故障代码")
 
@@ -177,12 +185,12 @@ def test_delete_restore_purge(env):
         env.svc.get_kb(kb_id)
     with pytest.raises(NotFoundError):
         env.svc.query(kb_id, "故障")
-    assert env.svc.find("故障代码") == []
+    assert env.svc.find("故障代码")["results"] == []
 
     restored = env.svc.restore_trash(kb_id)
     assert restored["kb_id"] == kb_id
     assert restored["status"] == "ready"
-    assert any(x["kb_id"] == kb_id for x in env.svc.find("故障代码"))
+    assert any(x["kb_id"] == kb_id for x in env.svc.find("故障代码")["results"])
 
     env.svc.delete_to_trash(kb_id)
     env.svc.purge_trash(kb_id)

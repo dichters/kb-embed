@@ -41,3 +41,13 @@ ocr:
   math: false
   model_dir: ""
   min_text_chars: 1
+
+# 检索置信度阈值（初始估计，建议用 scripts/eval_confidence.py 实测校准）
+confidence:
+  query:
+    vector_high_threshold: 0.45   # top1 向量余弦相似度 >= 此值 → high
+    vector_low_threshold: 0.30    # >= 此值但 < high → low；< 此值 → none
+    fts_enabled: false            # 预留：FTS gate 本期不生效
+  find:
+    high_threshold: 8.0           # top1 FTS 分数 >= 此值 → high
+    low_threshold: 3.0            # >= 此值但 < high → low；< 此值 → none

@@ -1,6 +1,6 @@
 # Local KB（本地通用知识库）
 
-基于 **LanceDB 混合检索（向量 + FTS + RRF）** 的本地嵌入式通用知识库：一份文档一个库，两步检索 `find → query`，提供 **CLI / MCP / WebUI** 三件套，不绑定任何特定智能体。
+基于 **LanceDB 混合检索（向量 + FTS + RRF）** 的本地嵌入式通用知识库：一份文档一个库，两步检索 `find → query`，提供 **CLI / MCP / WebUI** 三件套，不绑定任何特定智能体。**推荐接入方式：CLI + skill（`skills/kb/SKILL.md`），MCP 作为可选的结构化调用层。**
 
 > 设计文档见 [docs/DESIGN.md](docs/DESIGN.md)，切块策略见 [docs/CHUNKING_STRATEGY.md](docs/CHUNKING_STRATEGY.md)。
 
@@ -8,13 +8,14 @@
 
 | 文档 | 内容 |
 |---|---|
+| [skills/kb/SKILL.md](skills/kb/SKILL.md) | **agent 首选接入**：YAML frontmatter + CLI 用法、决策/置信度解读/错误处理/建库规程 |
 | [docs/MCP.md](docs/MCP.md) | **MCP 接入详解**：各客户端配置、6 个工具参考、调用示例、故障排查 |
 | [docs/CLI.md](docs/CLI.md) | CLI 命令、参数、输出、错误码、使用流程 |
 | [docs/WEBUI.md](docs/WEBUI.md) | WebUI 使用说明、Web API 接口与 curl 示例、鉴权 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置项全表、数据目录结构、embedding 服务契约 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 安装、构建、systemd 部署、备份、升级、故障排查 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 模块结构、状态机、存储 schema、权限矩阵、并发与恢复 |
-| [docs/DESIGN.md](docs/DESIGN.md) | 设计文档（v2） |
+| [docs/DESIGN.md](docs/DESIGN.md) | 设计文档（v2 + v3 agent 产品形态增补） |
 | [docs/CHUNKING_STRATEGY.md](docs/CHUNKING_STRATEGY.md) | 两步切块策略 |
 
 ## 功能概览
@@ -23,12 +24,14 @@
 - **两步检索**：
   1. `kb_find(query)`：仅对 `ready` 库的 `name + summary` 做 FTS（ngram）选库，`query` 必填
   2. `kb_query(kb_id, query, topk)`：在选定库内做向量 + FTS + RRF 混合检索
+- **置信度与上下文**：`find`/`query` 返回带 `confidence`（high/low/none）的 envelope，`query` 额外返回 `vector_similarity`；支持 `context` 附带相邻块；results 始终保留原始 topk，不做阈值过滤
+- **来源元数据**：`doc_version` 可在 import 时填写、在 WebUI 编辑；`get`/`list`/`query` 提供 source_doc、imported_at、kb_updated_at 等别名
 - **异步建库**：`import` 立即返回 `kb_id`；后台 worker 执行提取 → 切块 → embedding → 建索引
 - **状态机**：`building` → `ready`（已有 summary）或 `pending_summary`（summary 为空）→ 后续可在 WebUI 补 summary 后转 `ready`；失败为 `failed`
 - **去重**：文件类型 + md5；`building` / `pending_summary` / `ready` 视为已存在；`failed` 与回收站不算
 - **支持格式**：PDF（文本层优先 pypdfium2 → `pdftotext` → `pypdf`；扫描件/无文字层自动走 CPU 的 **Indra OCR**）、HTML（trafilatura）、Markdown、TXT
 - **输入来源**：本地文件**绝对路径**、可下载 URL；WebUI 支持上传文件或填 URL；不接受直接粘贴正文
-- **权限边界**：删除、修改 `name` / `summary` 仅限 WebUI；CLI/MCP 只负责建库、查状态、读取、检索
+- **权限边界**：删除、修改 `name` / `summary` / `doc_version` 仅限 WebUI；CLI/MCP 只负责建库、查状态、读取、检索
 - **回收站**：删除后进回收站，可恢复或彻底删除
 - **不调用 LLM**：知识库本身不生成摘要；`summary` 由调用方（agent 或 WebUI 用户）提供
 
@@ -140,6 +143,8 @@ kb/
 ├── web/                    # Vue 3 + Vite 前端
 ├── tests/                  # pytest 测试
 ├── scripts/mcp_smoke.py    # MCP 连通性自检
+├── scripts/eval_confidence.py # 用真实/无关查询校准 confidence 阈值
+├── skills/kb/SKILL.md      # agent CLI 使用 skill（首选接入方式）
 ├── deploy/kb-web.service   # systemd 用户服务示例
 ├── docs/                   # 详细文档
 ├── config.example.yaml
@@ -169,7 +174,7 @@ kb/
 uv run pytest -q
 ```
 
-当前测试覆盖：切块规则、状态流转、去重、空摘要、失败与重试、回收站、中断恢复、URL 导入、HTML/PDF 提取、OCR 回退、Web API 与鉴权等。
+当前测试覆盖：切块规则、状态流转、去重、空摘要、失败与重试、回收站、中断恢复、URL 导入、HTML/PDF 提取、OCR 回退、confidence 阈值、context 扩展、doc_version/元数据别名、CLI 退出码、Web API 与鉴权等（当前 42 passed）。
 
 ## 关键行为速览
 
@@ -181,6 +186,9 @@ uv run pytest -q
 - **查询限制**：`find` / `query` 只能看到 `ready` 库；`list` 返回全部未删除库（含各状态）
 - **embedding 不可用**时 `query` 直接报错，不做纯 FTS 降级
 - **PDF OCR**：默认 `ocr.mode: fallback`，仅当 PDF 文本层为空/过短时调用 Indra OCR；可设 `ocr.enabled: false` 关闭或 `ocr.mode: always` 全部走 Indra；OCR 模型首次使用下载并缓存（见 [CONFIG.md](docs/CONFIG.md)）
+- **confidence**：`query` 用 top1 向量余弦相似度 gate（0.45/0.30 初始值，需实测校准）；`find` 用 top1 FTS 分数 gate（8/3 初始值）；`results` 永远返回原始 topk，`confidence:none` 可能仍有低分结果
+- **退出码**：0 成功；1 无有效命中（query/find 的 confidence=none）；2 错误；`--json` 错误 JSON 输出到 stderr
+- **context**：`kb query --context N` / MCP `kb_query(context=N)`，N=前后各 1..50 块，跨命中全局去重但主命中保留；默认 0 不输出 context 字段
 - **CLI / MCP 不提供删除与编辑**；这些操作只在 WebUI
 
 更详细的模块、状态机与存储说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 [docs/DESIGN.md](docs/DESIGN.md)。

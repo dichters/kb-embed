@@ -59,7 +59,12 @@ def test_web_flow(tmp_path):
 
         r = client.post(
             "/api/kbs/import",
-            data={"name": "WebUI说明书", "summary": "故障代码E1和清洁保养", "keep_source": "false"},
+            data={
+                "name": "WebUI说明书",
+                "summary": "故障代码E1和清洁保养",
+                "keep_source": "false",
+                "doc_version": "v1.2",
+            },
             files={"file": ("manual.txt", sample, "text/plain")},
         )
         assert r.status_code == 200, r.text
@@ -69,22 +74,33 @@ def test_web_flow(tmp_path):
         st = _wait_ready(client, kb_id)
         assert st["status"] == "ready", st
         assert st["chunk_count"] >= 1
+        assert st["doc_version"] == "v1.2"
 
         r = client.get("/api/kbs")
         assert r.status_code == 200
         items = r.json()
         assert any(x["kb_id"] == kb_id and x["status"] == "ready" for x in items)
+        item = next(x for x in items if x["kb_id"] == kb_id)
+        assert item["doc_version"] == "v1.2"
+        assert "source_doc" in item and "updated_at" in item
 
         r = client.post("/api/query", json={"kb_id": kb_id, "query": "故障代码E1", "topk": 3})
         assert r.status_code == 200, r.text
-        hits = r.json()
+        envelope = r.json()
+        assert envelope["confidence"] in ("high", "low", "none")
+        assert envelope["kb_meta"]["kb_id"] == kb_id
+        hits = envelope["results"]
         assert hits and hits[0]["kb_id"] == kb_id
-        assert {"text", "chunk_index", "score", "kb_id", "name"} <= set(hits[0])
+        assert {"text", "chunk_index", "score", "kb_id", "name", "vector_similarity"} <= set(hits[0])
 
         # clearing summary -> pending_summary -> query blocked; restore summary -> ready
+        r = client.patch(f"/api/kbs/{kb_id}", json={"doc_version": "v2"})
+        assert r.status_code == 200
+        assert r.json()["doc_version"] == "v2"
         r = client.patch(f"/api/kbs/{kb_id}", json={"summary": ""})
         assert r.status_code == 200
         assert r.json()["status"] == "pending_summary"
+        assert r.json()["doc_version"] == "v2"
         r = client.post("/api/query", json={"kb_id": kb_id, "query": "故障"})
         assert r.status_code == 409
         r = client.patch(f"/api/kbs/{kb_id}", json={"summary": "补充摘要"})

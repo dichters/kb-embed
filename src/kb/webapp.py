@@ -38,11 +38,13 @@ class QueryRequest(BaseModel):
     kb_id: str
     query: str
     topk: int = 5
+    context: int = 0
 
 
 class MetadataUpdate(BaseModel):
     name: str | None = None
     summary: str | None = None
+    doc_version: str | None = None
 
 
 def _error_status(exc: KBError) -> int:
@@ -121,6 +123,7 @@ def create_app(config: Config | None = None, *, embedding_client=None) -> FastAP
         name: str = Form(...),
         summary: str = Form(...),
         keep_source: bool = Form(False),
+        doc_version: str | None = Form(None),
         url: str | None = Form(None),
         file: UploadFile | None = File(None),
     ):
@@ -135,6 +138,7 @@ def create_app(config: Config | None = None, *, embedding_client=None) -> FastAP
                     name,
                     summary,
                     keep_source=keep_source,
+                    doc_version=doc_version,
                 )
             )
 
@@ -166,6 +170,7 @@ def create_app(config: Config | None = None, *, embedding_client=None) -> FastAP
                     summary,
                     keep_source=keep_source,
                     original_name=file.filename,
+                    doc_version=doc_version,
                 )
             )
         except Exception:
@@ -179,7 +184,11 @@ def create_app(config: Config | None = None, *, embedding_client=None) -> FastAP
 
     @api.patch("/kbs/{kb_id}")
     def update_kb(kb_id: str, payload: MetadataUpdate):
-        return service.update_kb(kb_id, name=payload.name, summary=payload.summary)
+        kwargs = {}
+        for field in ("name", "summary", "doc_version"):
+            if field in payload.model_fields_set:
+                kwargs[field] = getattr(payload, field)
+        return service.update_kb(kb_id, **kwargs)
 
     @api.delete("/kbs/{kb_id}")
     def delete_kb(kb_id: str):
@@ -200,7 +209,13 @@ def create_app(config: Config | None = None, *, embedding_client=None) -> FastAP
     @api.post("/query")
     async def query(payload: QueryRequest):
         return await run_in_threadpool(
-            functools.partial(service.query, payload.kb_id, payload.query, payload.topk)
+            functools.partial(
+                service.query,
+                payload.kb_id,
+                payload.query,
+                payload.topk,
+                context=payload.context,
+            )
         )
 
     app.include_router(api)

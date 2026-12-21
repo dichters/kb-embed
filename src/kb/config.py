@@ -33,6 +33,7 @@ class Config:
     chunk_backoff: int = 2
     max_download_bytes: int = 100 * 1024 * 1024
     ocr: "OcrConfig" = field(default_factory=lambda: OcrConfig())
+    confidence: "ConfidenceConfig" = field(default_factory=lambda: ConfidenceConfig())
 
     # ----- derived paths -----
     @property
@@ -77,6 +78,30 @@ class OcrConfig:
     math: bool = False
     model_dir: str = ""
     min_text_chars: int = 1
+
+
+@dataclass
+class ConfidenceQueryConfig:
+    """Confidence gate for kb query (based on top1 vector cosine similarity)."""
+
+    vector_high_threshold: float = 0.45
+    vector_low_threshold: float = 0.30
+    # Reserved for a future FTS gate; not used yet.
+    fts_enabled: bool = False
+
+
+@dataclass
+class ConfidenceFindConfig:
+    """Confidence gate for kb find (based on top1 FTS score)."""
+
+    high_threshold: float = 8.0
+    low_threshold: float = 3.0
+
+
+@dataclass
+class ConfidenceConfig:
+    query: ConfidenceQueryConfig = field(default_factory=ConfidenceQueryConfig)
+    find: ConfidenceFindConfig = field(default_factory=ConfidenceFindConfig)
 
 
 def _as_str(value: Any, default: str) -> str:
@@ -131,6 +156,9 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     worker = data.get("worker") or {}
     chunking = data.get("chunking") or {}
     ocr = data.get("ocr") or {}
+    confidence = data.get("confidence") or {}
+    confidence_query = confidence.get("query") or {}
+    confidence_find = confidence.get("find") or {}
 
     data_dir = data.get("data_dir", DEFAULT_DATA_DIR)
     if isinstance(data_dir, str):
@@ -165,6 +193,21 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
             model_dir=_as_str(ocr.get("model_dir"), ""),
             min_text_chars=_as_int(ocr.get("min_text_chars"), 1),
         ),
+        confidence=ConfidenceConfig(
+            query=ConfidenceQueryConfig(
+                vector_high_threshold=_as_float(
+                    confidence_query.get("vector_high_threshold"), 0.45
+                ),
+                vector_low_threshold=_as_float(
+                    confidence_query.get("vector_low_threshold"), 0.30
+                ),
+                fts_enabled=_as_bool(confidence_query.get("fts_enabled"), False),
+            ),
+            find=ConfidenceFindConfig(
+                high_threshold=_as_float(confidence_find.get("high_threshold"), 8.0),
+                low_threshold=_as_float(confidence_find.get("low_threshold"), 3.0),
+            ),
+        ),
     )
     if cfg.web_auth_enabled and not cfg.web_auth_token:
         raise ValueError("web.auth.enabled 为 true 时必须配置 web.auth.token")
@@ -174,4 +217,19 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         raise ValueError("ocr.mode 只能是 fallback 或 always")
     if cfg.ocr.threads < 1 or cfg.ocr.dpi <= 0 or cfg.ocr.min_text_chars < 1:
         raise ValueError("ocr 参数非法: threads>=1, dpi>0, min_text_chars>=1")
+    if (
+        cfg.confidence.query.vector_high_threshold
+        < cfg.confidence.query.vector_low_threshold
+        or cfg.confidence.query.vector_low_threshold < 0
+    ):
+        raise ValueError(
+            "confidence.query 阈值非法: 需要 vector_high_threshold >= vector_low_threshold >= 0"
+        )
+    if (
+        cfg.confidence.find.high_threshold < cfg.confidence.find.low_threshold
+        or cfg.confidence.find.low_threshold < 0
+    ):
+        raise ValueError(
+            "confidence.find 阈值非法: 需要 high_threshold >= low_threshold >= 0"
+        )
     return cfg

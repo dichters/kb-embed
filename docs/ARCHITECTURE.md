@@ -36,9 +36,9 @@
 | `src/kb/extract.py` | 类型识别；PDF（文本层 pypdfium2→pdftotext→pypdf，扫描件回退 Indra OCR）、HTML(trafilatura)、MD/TXT；URL 下载 |
 | `src/kb/ocr.py` | Indra OCR 懒加载/缓存（CPU ONNX Runtime），扫描件 PDF 转纯文本 |
 | `src/kb/embedding.py` | bge embedding 客户端（健康检查、分批、类型 query/passage、维度校验） |
-| `src/kb/vectorstore.py` | LanceDB chunks 建库/混合查询；catalog.lance FTS 重建/查询 |
+| `src/kb/vectorstore.py` | LanceDB chunks 建库/混合查询；计算 vector_similarity；辅助上下文块读取与 FTS raw score（eval）；catalog.lance FTS 重建/查询 |
 | `src/kb/worker.py` | 异步构建：提取→切块→embedding→索引→原子提交；失败处理 |
-| `src/kb/service.py` | 高层业务：import/status/list/find/query/get；WebUI 修改/删除/恢复/彻底删除；恢复中断任务 |
+| `src/kb/service.py` | 高层业务：import/status/list/find/query/get；confidence gate、envelope、context、doc_version；WebUI 修改/删除/恢复/彻底删除；恢复中断任务 |
 | `src/kb/cli.py` | `kb` 命令行 |
 | `src/kb/mcp_server.py` | `kb-mcp`（MCPServer，stdio） |
 | `src/kb/webapp.py` | FastAPI 路由、鉴权、静态文件、worker 生命周期 |
@@ -69,7 +69,7 @@ building ──(构建成功且 summary 非空)──▶ ready
 `kb` 表主要字段：
 
 - 标识/状态：`kb_id`（系统生成）、`name`、`summary`、`status`、`error`、`created_at`、`updated_at`、`completed_at`、`trashed_at`
-- 来源：`source_type`（path/url）、`source_ref`、`source_name`、`file_type`、`file_md5`、`file_size`、`keep_source`
+- 来源：`source_type`（path/url）、`source_ref`、`source_name`、`doc_version`、`file_type`、`file_md5`、`file_size`、`keep_source`
 - 构建：`chunk_count`、`chunk_strategy`、`embedding_model`、`embedding_dim`
 
 关键约束：
@@ -89,7 +89,7 @@ building ──(构建成功且 summary 非空)──▶ ready
 
 - 向量检索不建索引（FLAT）
 - `text` 建 ngram FTS 索引（`base_tokenizer="ngram"`, min=2, max=3）
-- 混合查询：`search(query_type="hybrid").vector(qv).text(query).rerank(RRFReranker()).limit(topk)`；结果取 `_relevance_score` 作为 `score`
+- 混合查询：`search(query_type="hybrid").vector(qv).text(query).rerank(RRFReranker()).limit(topk)`；结果取 `_relevance_score` 作为 `score`；同时用返回行中的向量与查询向量计算余弦相似度 `vector_similarity`（0–1），用于 confidence gate
 
 ### `catalog.lance`
 
@@ -131,17 +131,21 @@ building ──(构建成功且 summary 非空)──▶ ready
 
 - 必填非空
 - 查 `catalog.lance` FTS（name+summary），返回所有匹配的 ready 库，按 score 降序
+- 返回 envelope `{results, confidence, reason}`；`confidence` 按 top1 的 FTS 分数与 `confidence.find` 阈值判定（high/low/none）；results 不做阈值过滤
 - 不返回非 ready 库；没有“空 query 列出全部”
 
-### 第二步 `query(kb_id, query, topk)`
+### 第二步 `query(kb_id, query, topk, context=0)`
 
 - 校验库存在、非回收站、`status=ready`
 - 调 embedding `type=query`，校验维度
 - LanceDB 混合检索（向量 + FTS + RRF）取 topk
-- 返回 `text`、`chunk_index`、`score`、`kb_id`、`name`
+- 返回 envelope `{results, confidence, reason, kb_meta}`；每条 result 含 `text`、`chunk_index`、`score`、`kb_id`、`name`、`vector_similarity`
+- `confidence` 按 top1 的 `vector_similarity` 与 `confidence.query` 阈值判定（RRF 仅排序，不参与判定）；results 不做阈值过滤
+- `context>0` 时附带前后各 N 块（chunk_index 升序，跨命中全局去重但主命中保留）；默认 0 不输出 context 字段
+- `kb_meta` 含 kb_id/name/source_doc/doc_version/imported_at/kb_updated_at
 - embedding 失败直接报错（不降级到纯 FTS）
 
-`topk` 默认 5，必须正整数。
+`topk` 默认 5，必须正整数；`context` 必须为 0–50 的整数。
 
 ## 7. 权限矩阵
 
@@ -177,7 +181,7 @@ MCP 工具把业务错误转换为工具调用错误（消息含 `CODE: message`
 
 - worker 单线程（`worker.concurrency` 目前保持 1）；大文档导入时间取决于 embedding 速度
 - `catalog.lance` 在并发查询时重建可能短暂返回空结果（读取失败被捕获为 `[]`）；对个人/小团队场景可接受
-- 没有自动数据库迁移机制；升级前备份
+- 没有通用迁移框架；`doc_version` 列采用启动时 `PRAGMA table_info` 检测 + `ALTER TABLE` 的轻量迁移；升级前仍建议备份
 - 独立图片文件（png/jpg 等）尚未作为知识库输入类型支持；PDF 扫描件 OCR 已通过 Indra OCR 支持（CPU，首次使用下载模型，默认不加载数学公式模型）
 - PDF 提取质量取决于库与扫描件质量（pypdfium2 默认；Indra OCR 形近字可能有误差）
 - 切块参数变更不会自动重建已有库
@@ -192,6 +196,8 @@ MCP 工具把业务错误转换为工具调用错误（消息含 `CODE: message`
 - `test_core.py`：建库/ready、去重、空摘要→pending→ready、失败与重试、embedding 失败、回收站生命周期、中断恢复、keep_source
 - `test_sources.py`：URL 导入与 staging 清理、不支持类型拒绝、PDF(pypdfium2) 导入
 - `test_ocr.py`：OCR 回退触发条件、`mode=always`、禁用 OCR、worker 使用 OCR 的完整建库流程、配置加载
+- `test_confidence.py`：confidence gate（向量/FTS 阈值）、results 不过滤、doc_version/元数据别名、context 去重与校验、配置加载
+- `test_cli.py`：退出码 0/1/2、envelope、--json 错误输出到 stderr、doc_version 参数
 - `test_webapp.py`：Web 上传/状态轮询/query/patch/删除恢复彻底删除/重复导入、鉴权
 
-运行：`uv run pytest -q`（当前 28 passed）。
+运行：`uv run pytest -q`（当前 42 passed）。

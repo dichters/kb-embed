@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import lancedb
@@ -87,15 +88,56 @@ def query_chunks(
         .to_list()
     )
     results: list[dict] = []
+    q_norm = math.sqrt(sum(float(x) * float(x) for x in query_vector)) or 1.0
     for row in rows:
+        stored_vector = row.get("vector")
+        if stored_vector is not None:
+            v_norm = math.sqrt(sum(float(x) * float(x) for x in stored_vector)) or 1.0
+            dot = sum(
+                float(a) * float(b) for a, b in zip(query_vector, stored_vector)
+            )
+            similarity = max(0.0, min(1.0, dot / (q_norm * v_norm)))
+        else:
+            similarity = 0.0
         results.append(
             {
                 "text": row.get("text", ""),
                 "chunk_index": int(row.get("chunk_index", 0)),
                 "score": float(row.get("_relevance_score", 0.0)),
+                "vector_similarity": float(similarity),
             }
         )
     return results
+
+
+def fetch_chunk_texts(index_path: Path, chunk_indices: list[int]) -> dict[int, str]:
+    """Fetch text for specific chunk indexes from one library."""
+    unique = sorted({int(i) for i in chunk_indices})
+    if not unique:
+        return {}
+    db = lancedb.connect(str(index_path))
+    table = db.open_table(CHUNK_TABLE)
+    where = "chunk_index IN (" + ",".join(str(i) for i in unique) + ")"
+    rows = table.search().where(where).limit(len(unique)).to_list()
+    return {int(r["chunk_index"]): str(r.get("text", "")) for r in rows}
+
+
+def fts_raw_score(index_path: Path, query_text: str, chunk_index: int) -> float | None:
+    """Return the raw FTS score of one chunk for a query (eval/diagnostics only)."""
+    db = lancedb.connect(str(index_path))
+    table = db.open_table(CHUNK_TABLE)
+    count = table.count_rows()
+    if count == 0:
+        return None
+    rows = (
+        table.search(query_text, query_type="fts")
+        .limit(max(count, 1))
+        .to_list()
+    )
+    for row in rows:
+        if int(row.get("chunk_index", -1)) == int(chunk_index):
+            return float(row.get("_score", 0.0))
+    return None
 
 
 def rebuild_catalog(data_dir: Path, records: list[dict]) -> None:
