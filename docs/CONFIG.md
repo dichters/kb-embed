@@ -48,6 +48,15 @@ ocr:                             # PDF 扫描件/无文字层 OCR（CPU，Indra 
   math: false                    # 是否加载/使用数学公式模型（会增加下载与耗时）
   model_dir: ""                  # 本地 Indra 模型目录；为空则用 HF 缓存/自动下载
   min_text_chars: 1              # 文本层少于该字符数时触发 OCR（mode=fallback）
+
+confidence:                      # 检索置信度阈值（初始估计，需用 eval 脚本校准）
+  query:
+    vector_high_threshold: 0.45  # top1 向量余弦 >= 此值 → high
+    vector_low_threshold: 0.30   # >= 此值但 < high → low；< 此值 → none
+    fts_enabled: false           # 预留字段，本期 FTS gate 不生效
+  find:
+    high_threshold: 8.0          # top1 FTS 分数 >= 此值 → high
+    low_threshold: 3.0           # >= 此值但 < high → low；< 此值 → none
 ```
 
 ### 字段说明
@@ -75,6 +84,12 @@ ocr:                             # PDF 扫描件/无文字层 OCR（CPU，Indra 
   - `model_dir`（默认空）：指向本地 Indra 模型目录（离线/内网部署时使用）；为空时使用 HuggingFace 缓存并在首次使用时自动下载（约 110MB，受 `HF_ENDPOINT` 等 HF 环境变量影响）
   - `min_text_chars`（默认 1）：`mode=fallback` 下文本层少于该长度时触发 OCR（默认仅在文本层为空时 OCR）
   - OCR 相关环境变量（可选）：`HF_ENDPOINT` 可换下载源；`INDRA_OCR_MODEL_DIR` 为 Indra 自带的模型目录回退环境变量（优先使用配置里的 `model_dir`）
+- **`confidence.*`**：检索结果的置信度阈值（`high/low/none` 分类）。
+  - `confidence.query.vector_high_threshold` / `vector_low_threshold`：`kb query` 基于 **top1 的向量余弦相似度** 判定；默认 `0.45 / 0.30` 是初始经验值，**必须用实测校准**
+  - `confidence.query.fts_enabled`（默认 `false`）：**预留字段**，本期不生效；未来 FTS gate 待有实测阈值后再实现
+  - `confidence.find.high_threshold` / `low_threshold`：`kb find` 基于 **top1 的 FTS 分数** 判定；默认 `8.0 / 3.0` 为初始值，需实测校准
+  - 校验：要求 `high >= low >= 0`，否则加载配置时报错
+  - 校准工具：`.venv/bin/python scripts/eval_confidence.py --input queries.json`，输出 top1 分数分布与阈值建议（见脚本头部注释）
 
 ## 数据目录结构
 

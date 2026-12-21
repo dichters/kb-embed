@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import shutil
 from datetime import datetime
@@ -34,7 +35,27 @@ from .extract import (
 from .util import is_under, remove_file, remove_tree, write_lock
 from . import vectorstore
 
+logger = logging.getLogger("kb.service")
+
 STATUS_VALUES = (STATUS_BUILDING, STATUS_PENDING_SUMMARY, STATUS_READY, STATUS_FAILED)
+DOC_VERSION_MAX_LEN = 200
+_UNSET = object()
+
+
+def _normalize_doc_version(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise KBValidationError("doc_version 必须是字符串")
+    value = value.strip()
+    if not value:
+        return None
+    if len(value) > DOC_VERSION_MAX_LEN:
+        logger.warning(
+            "doc_version 超过 %s 字符，已截断: %s", DOC_VERSION_MAX_LEN, value[:40]
+        )
+        value = value[:DOC_VERSION_MAX_LEN]
+    return value
 
 
 class KnowledgeBaseService:
@@ -98,6 +119,7 @@ class KnowledgeBaseService:
         *,
         keep_source: bool = False,
         original_name: str | None = None,
+        doc_version: str | None = None,
     ) -> dict:
         if source_type not in ("path", "url"):
             raise KBValidationError("source_type 必须是 path 或 url")
@@ -109,6 +131,7 @@ class KnowledgeBaseService:
             raise KBValidationError("summary 必须是字符串")
         name = name.strip()
         summary = summary.strip()
+        doc_version = _normalize_doc_version(doc_version)
 
         temp_dir: Path | None = None
         staged_dir: Path | None = None
@@ -170,6 +193,7 @@ class KnowledgeBaseService:
                 file_md5=file_md5,
                 file_size=file_size,
                 keep_source=keep_source,
+                doc_version=doc_version,
                 chunk_strategy="two-step-overlap-v2",
             )
 
@@ -211,6 +235,10 @@ class KnowledgeBaseService:
             "source_type": row["source_type"],
             "source_ref": row["source_ref"],
             "source_name": row["source_name"],
+            "doc_version": row.get("doc_version"),
+            "source_doc": row["source_name"],
+            "imported_at": row["created_at"],
+            "kb_updated_at": row["updated_at"],
             "file_type": row["file_type"],
             "file_size": row["file_size"],
             "chunk_count": row["chunk_count"],
@@ -247,6 +275,10 @@ class KnowledgeBaseService:
                 "name": r["name"],
                 "summary": r["summary"],
                 "status": r["status"],
+                "chunk_count": r["chunk_count"],
+                "source_doc": r["source_name"],
+                "doc_version": r.get("doc_version"),
+                "updated_at": r["updated_at"],
             }
             for r in self.db.list_kbs()
         ]
@@ -263,18 +295,40 @@ class KnowledgeBaseService:
             for r in self.db.list_trash()
         ]
 
-    def find(self, query: str) -> list[dict]:
+    def find(self, query: str) -> dict:
         if not isinstance(query, str) or not query.strip():
             raise KBValidationError("query 必填")
-        return vectorstore.search_catalog(self.config.data_dir, query.strip())
+        results = vectorstore.search_catalog(self.config.data_dir, query.strip())
+        if not results:
+            confidence = "none"
+            reason = "no matching libraries"
+        else:
+            top_score = results[0]["score"]
+            thresholds = self.config.confidence.find
+            if top_score >= thresholds.high_threshold:
+                confidence = "high"
+            elif top_score >= thresholds.low_threshold:
+                confidence = "low"
+            else:
+                confidence = "none"
+            reason = (
+                "top1 score below confidence low_threshold"
+                if confidence == "none"
+                else None
+            )
+        return {"results": results, "confidence": confidence, "reason": reason}
 
-    def query(self, kb_id: str, query: str, topk: int = 5) -> list[dict]:
+    def query(
+        self, kb_id: str, query: str, topk: int = 5, context: int = 0
+    ) -> dict:
         if not isinstance(kb_id, str) or not kb_id:
             raise KBValidationError("kb_id 必填")
         if not isinstance(query, str) or not query.strip():
             raise KBValidationError("query 必填")
         if isinstance(topk, bool) or not isinstance(topk, int) or topk < 1:
             raise KBValidationError("topk 必须是正整数")
+        if isinstance(context, bool) or not isinstance(context, int) or not 0 <= context <= 50:
+            raise KBValidationError("context 必须是 0-50 的整数")
 
         row = self.db.get_kb(kb_id)
         if row is None:
@@ -311,9 +365,76 @@ class KnowledgeBaseService:
                     "score": hit["score"],
                     "kb_id": row["kb_id"],
                     "name": row["name"],
+                    "vector_similarity": hit["vector_similarity"],
                 }
             )
-        return results
+
+        if context > 0 and results:
+            hit_indexes = {r["chunk_index"] for r in results}
+            wanted: set[int] = set()
+            for r in results:
+                ci = r["chunk_index"]
+                wanted.update(range(ci - context, ci))
+                wanted.update(range(ci + 1, ci + context + 1))
+            texts = vectorstore.fetch_chunk_texts(
+                index_dir, sorted(i for i in wanted if i >= 0)
+            )
+            seen_context: set[int] = set()
+            for r in results:
+                ci = r["chunk_index"]
+                before = []
+                for idx in range(ci - context, ci):
+                    if idx not in texts:
+                        continue
+                    if idx not in hit_indexes:
+                        if idx in seen_context:
+                            continue
+                        seen_context.add(idx)
+                    before.append({"chunk_index": idx, "text": texts[idx]})
+                after = []
+                for idx in range(ci + 1, ci + context + 1):
+                    if idx not in texts:
+                        continue
+                    if idx not in hit_indexes:
+                        if idx in seen_context:
+                            continue
+                        seen_context.add(idx)
+                    after.append({"chunk_index": idx, "text": texts[idx]})
+                r["context_before"] = before
+                r["context_after"] = after
+
+        if not results:
+            confidence = "none"
+            reason = "no results"
+        else:
+            top_similarity = results[0]["vector_similarity"]
+            thresholds = self.config.confidence.query
+            if top_similarity >= thresholds.vector_high_threshold:
+                confidence = "high"
+            elif top_similarity >= thresholds.vector_low_threshold:
+                confidence = "low"
+            else:
+                confidence = "none"
+            reason = (
+                "top1 vector_similarity below confidence low_threshold"
+                if confidence == "none"
+                else None
+            )
+
+        kb_meta = {
+            "kb_id": row["kb_id"],
+            "name": row["name"],
+            "source_doc": row["source_name"],
+            "doc_version": row.get("doc_version"),
+            "imported_at": row["created_at"],
+            "kb_updated_at": row["updated_at"],
+        }
+        return {
+            "results": results,
+            "confidence": confidence,
+            "reason": reason,
+            "kb_meta": kb_meta,
+        }
 
     # ------------------------------------------------------- webui mutations
     def update_kb(
@@ -322,9 +443,10 @@ class KnowledgeBaseService:
         *,
         name: str | None = None,
         summary: str | None = None,
+        doc_version: str | None | object = _UNSET,
     ) -> dict:
-        if name is None and summary is None:
-            raise KBValidationError("至少提供 name 或 summary")
+        if name is None and summary is None and doc_version is _UNSET:
+            raise KBValidationError("至少提供 name、summary 或 doc_version")
         if name is not None:
             if not isinstance(name, str) or not name.strip():
                 raise KBValidationError("name 不能为空")
@@ -333,6 +455,8 @@ class KnowledgeBaseService:
             if not isinstance(summary, str):
                 raise KBValidationError("summary 必须是字符串")
             summary = summary.strip()
+        if doc_version is not _UNSET:
+            doc_version = _normalize_doc_version(doc_version)
 
         with write_lock(self.config.data_dir):
             row = self.db.get_kb(kb_id)
@@ -341,6 +465,9 @@ class KnowledgeBaseService:
 
             new_name = row["name"] if name is None else name
             new_summary = row["summary"] if summary is None else summary
+            new_doc_version = (
+                row.get("doc_version") if doc_version is _UNSET else doc_version
+            )
             status = row["status"]
             error = row["error"]
             completed_at = row["completed_at"]
@@ -361,6 +488,7 @@ class KnowledgeBaseService:
                 error=error,
                 updated_at=now_iso(),
                 completed_at=completed_at,
+                doc_version=new_doc_version,
             )
             if not updated:
                 raise NotFoundError(f"知识库不存在: {kb_id}")

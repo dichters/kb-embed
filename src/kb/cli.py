@@ -11,8 +11,8 @@ from .errors import KBError
 from .service import KnowledgeBaseService
 
 
-def _print_json(obj) -> None:
-    print(json.dumps(obj, ensure_ascii=False, indent=2))
+def _print_json(obj, *, file=None) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=2), file=file or sys.stdout)
 
 
 def _short(text: str | None, width: int = 60) -> str:
@@ -31,6 +31,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_import.add_argument("--name", required=True, help="知识库名称")
     p_import.add_argument("--summary", required=True, help="库摘要（可为空字符串）")
     p_import.add_argument("--keep-source", action="store_true", help="在库目录保存原始文件")
+    p_import.add_argument("--doc-version", default=None, help="可选：文档版本（最多 200 字符）")
     p_import.add_argument("--json", action="store_true", help="以 JSON 输出")
 
     p_status = sub.add_parser("status", help="查看建库状态")
@@ -48,6 +49,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_query.add_argument("kb_id")
     p_query.add_argument("query")
     p_query.add_argument("--topk", type=int, default=5)
+    p_query.add_argument("--context", type=int, default=0, help="附加前后各 N 个相邻块（0-50）")
     p_query.add_argument("--json", action="store_true")
 
     p_get = sub.add_parser("get", help="查看知识库基本信息")
@@ -72,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.name,
                 args.summary,
                 keep_source=args.keep_source,
+                doc_version=args.doc_version,
             )
             if args.json:
                 _print_json(result)
@@ -111,29 +114,47 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "find":
-            results = service.find(args.query)
+            envelope = service.find(args.query)
+            results = envelope["results"]
             if args.json:
-                _print_json(results)
+                _print_json(envelope)
             else:
+                print(f"confidence={envelope['confidence']}")
                 if not results:
                     print("未找到匹配的知识库")
+                elif envelope.get("reason"):
+                    print(f"reason: {envelope['reason']}")
                 for r in results:
                     print(f"{r['kb_id']}  score={r['score']:.4f}  {r['name']}")
                     print(f"    {_short(r['summary'])}")
-            return 0
+            return 1 if envelope["confidence"] == "none" else 0
 
         if args.command == "query":
-            results = service.query(args.kb_id, args.query, args.topk)
+            envelope = service.query(
+                args.kb_id, args.query, args.topk, context=args.context
+            )
+            results = envelope["results"]
             if args.json:
-                _print_json(results)
+                _print_json(envelope)
             else:
+                print(f"confidence={envelope['confidence']}")
+                if envelope.get("reason"):
+                    print(f"reason: {envelope['reason']}")
                 if not results:
                     print("未检索到结果")
                 for i, r in enumerate(results, 1):
-                    print(f"[{i}] chunk_index={r['chunk_index']} score={r['score']:.4f}")
+                    print(
+                        f"[{i}] chunk_index={r['chunk_index']} "
+                        f"score={r['score']:.4f} "
+                        f"vector_similarity={r.get('vector_similarity', 0.0):.4f}"
+                    )
+                    for c in r.get("context_before") or []:
+                        print(f"  [before #{c['chunk_index']}] {c['text']}")
                     print(r["text"])
+                    for c in r.get("context_after") or []:
+                        print(f"  [after #{c['chunk_index']}] {c['text']}")
                     print()
-            return 0
+            return 1 if envelope["confidence"] == "none" else 0
 
         if args.command == "get":
             result = service.get_kb(args.kb_id)
@@ -149,10 +170,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KBError as exc:
         if getattr(args, "json", False):
-            _print_json({"error": exc.to_dict()})
+            _print_json({"error": exc.to_dict()}, file=sys.stderr)
         else:
             print(f"错误[{exc.code}]: {exc.message}", file=sys.stderr)
-        return 1
+        return 2
     finally:
         if service is not None:
             service.close()

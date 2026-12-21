@@ -372,4 +372,21 @@ worker:
 
 ---
 
+## 10. v3 agent 产品形态增补（2026-12-21）
+
+基于 Hermes 作为失忆 agent 的真实接入复盘（需求与四轮澄清见 `REQUIREMENTS_AGENT_PRODUCT*.md`），在不改检索排序算法和既有分库模型的前提下，增加以下产品能力：
+
+- **接入形态**：**CLI + skill（`skills/kb/SKILL.md`）为首选**，MCP 保留为可选薄封装；CLI 与 MCP 共用 `KnowledgeBaseService`，返回字段对齐。
+- **结构化输出**：CLI 所有子命令支持 `--json`；退出码 `0=成功 / 1=无有效命中（query/find confidence=none）/ 2=错误`；`--json` 模式正常结果到 stdout，错误 JSON 到 stderr。
+- **confidence 分级**：`query` 基于 top1 向量余弦相似度（`confidence.query` 的 `vector_high_threshold/vector_low_threshold`）；`find` 基于 top1 FTS 分数（`confidence.find` 的 `high_threshold/low_threshold`）；RRF `score` 仅排序，不参与判定；结果固定分 `high/low/none`。`confidence=none` **不等于** `results` 为空，results 永远返回原始 topk、不做阈值过滤。`fts_enabled` 为预留字段，本期不生效。
+- **envelope**：`find` 返回 `{results, confidence, reason}`；`query` 返回 `{results, confidence, reason, kb_meta}`，`kb_meta` 在顶层（`kb_id/name/source_doc/doc_version/imported_at/kb_updated_at`）；`list` 仍为数组（字段增加 `chunk_count/source_doc/doc_version/updated_at`）。
+- **上下文扩展**：`kb query --context N` / MCP `kb_query(context=N)` / Web API `context`，N=前后各 1..50 个相邻块，嵌套在每条 result 的 `context_before/context_after`；跨命中全局去重但主命中保留；N=0 不输出字段。章节级命令 `kb chapter` 不在本期。
+- **来源元数据**：`doc_version` 为 import 可选参数（CLI `--doc-version`、MCP、WebUI），空串归一为 null，超过 200 字符截断；WebUI 可编辑；`source_doc`/`imported_at`/`kb_updated_at` 为原字段别名；SQLite 轻量迁移增加 `doc_version` 列。
+- **校准与自检**：`scripts/eval_confidence.py` 用相关/无关查询输出 top1 分布与阈值建议（人可读 + `--json`）；`kb-mcp --check` 检查配置/embedding/数据目录/LanceDB/各库状态。阈值初始值仅为经验占位，上线后应按实际语料校准。
+- **WebUI/API**：`/api/query` 同步返回新 envelope；详情显示 confidence 与来源/版本，支持编辑 `doc_version`，新建库支持 `doc_version`。
+
+> 本增补不改既有决策：按文档分库、两步检索、异步 worker、权限边界（删除/修改仍只在 WebUI）、切块策略与 embedding 服务不变。
+
+---
+
 *本版取代初版 `KB_DESIGN.md`。初版中的“设备/型号/registry.json/meta.json/同步导入/MCP 编辑删除”等设计已按上述决策废弃。*

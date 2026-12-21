@@ -15,6 +15,7 @@ const selectedId = ref(null)
 const detail = ref(null)
 const editName = ref('')
 const editSummary = ref('')
+const editDocVersion = ref('')
 const saving = ref(false)
 
 const importForm = reactive({
@@ -23,6 +24,7 @@ const importForm = reactive({
   url: '',
   name: '',
   summary: '',
+  doc_version: '',
   keep_source: false,
 })
 const importing = ref(false)
@@ -30,6 +32,7 @@ const importing = ref(false)
 const queryText = ref('')
 const topk = ref(5)
 const queryResults = ref([])
+const queryEnvelope = ref(null)
 const querying = ref(false)
 
 let timer = null
@@ -105,11 +108,13 @@ async function refreshTrash() {
 async function openKb(id) {
   selectedId.value = id
   queryResults.value = []
+  queryEnvelope.value = null
   try {
     const d = await api(`/api/kbs/${encodeURIComponent(id)}`)
     detail.value = d
     editName.value = d.name
     editSummary.value = d.summary
+    editDocVersion.value = d.doc_version || ''
   } catch (e) {
     detail.value = null
     error.value = e.message
@@ -125,6 +130,7 @@ async function submitImport() {
   const fd = new FormData()
   fd.append('name', importForm.name)
   fd.append('summary', importForm.summary ?? '')
+  fd.append('doc_version', (importForm.doc_version || '').trim())
   fd.append('keep_source', String(importForm.keep_source))
   if (importForm.mode === 'url') {
     if (!importForm.url.trim()) {
@@ -145,6 +151,7 @@ async function submitImport() {
     setNotice(res.duplicate ? `文档已存在，未重建：${res.kb_id}` : `已提交建库：${res.kb_id}`)
     importForm.name = ''
     importForm.summary = ''
+    importForm.doc_version = ''
     importForm.url = ''
     importForm.file = null
     importForm.keep_source = false
@@ -165,7 +172,11 @@ async function saveMetadata() {
   try {
     detail.value = await api(`/api/kbs/${encodeURIComponent(selectedId.value)}`, {
       method: 'PATCH',
-      body: { name: editName.value, summary: editSummary.value },
+      body: {
+        name: editName.value,
+        summary: editSummary.value,
+        doc_version: editDocVersion.value,
+      },
     })
     setNotice('已保存')
     await refreshLibraries(true)
@@ -226,12 +237,15 @@ async function runQuery() {
   querying.value = true
   error.value = ''
   try {
-    queryResults.value = await api('/api/query', {
+    const res = await api('/api/query', {
       method: 'POST',
       body: { kb_id: selectedId.value, query: queryText.value.trim(), topk: Number(topk.value) || 5 },
     })
+    queryEnvelope.value = res
+    queryResults.value = res.results || []
   } catch (e) {
     queryResults.value = []
+    queryEnvelope.value = null
     error.value = e.message
   } finally {
     querying.value = false
@@ -343,6 +357,9 @@ onBeforeUnmount(() => {
           <div class="v"><span class="badge" :class="detail.status">{{ statusLabel(detail.status) }}</span></div>
           <div class="k">来源</div>
           <div class="v">{{ detail.source_name || detail.source_ref }} <span class="muted">（{{ detail.source_type }} / {{ detail.file_type }}）</span></div>
+          <div class="k">文档版本</div><div class="v">{{ detail.doc_version || '—' }}</div>
+          <div class="k">导入时间</div><div class="v">{{ detail.imported_at || detail.created_at }}</div>
+          <div class="k">最近更新</div><div class="v">{{ detail.kb_updated_at || detail.updated_at }}</div>
           <div class="k">块数</div><div class="v">{{ detail.chunk_count ?? '—' }}</div>
           <div class="k">创建时间</div><div class="v">{{ detail.created_at }}</div>
           <div class="k">完成时间</div><div class="v">{{ detail.completed_at || '—' }}</div>
@@ -361,6 +378,10 @@ onBeforeUnmount(() => {
         <div class="form-row">
           <label>摘要（summary）—— 为空时库不计为完成（pending_summary），补上后变 ready</label>
           <textarea v-model="editSummary" class="summary-edit"></textarea>
+        </div>
+        <div class="form-row">
+          <label>文档版本（doc_version，可空；最多 200 字符）</label>
+          <input v-model="editDocVersion" type="text" />
         </div>
         <button class="btn primary" :disabled="saving" @click="saveMetadata">{{ saving ? '保存中…' : '保存修改' }}</button>
         <button class="btn danger" style="margin-left: 8px" @click="deleteKb(detail.kb_id, detail.name)">删除（移入回收站）</button>
@@ -386,12 +407,24 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-if="detail.status !== 'ready'" class="hint">知识库状态不是 ready，暂不可检索。</div>
+        <div v-if="queryEnvelope" class="result-meta" style="margin-bottom: 8px">
+          <span>confidence:</span>
+          <span class="badge" :class="queryEnvelope.confidence">{{ queryEnvelope.confidence }}</span>
+          <span v-if="queryEnvelope.kb_meta">
+            来源 {{ queryEnvelope.kb_meta.source_doc || '—' }} ·
+            版本 {{ queryEnvelope.kb_meta.doc_version || '—' }}
+          </span>
+        </div>
+        <div v-if="queryEnvelope && queryEnvelope.confidence === 'none'" class="hint">
+          未找到高置信内容{{ queryEnvelope.reason ? `：${queryEnvelope.reason}` : '' }}
+        </div>
         <div v-if="queryResults.length">
           <div v-for="(item, idx) in queryResults" :key="idx" class="result-item">
             <div class="result-meta">
               <span>#{{ idx + 1 }}</span>
               <span>chunk_index={{ item.chunk_index }}</span>
               <span>score={{ Number(item.score).toFixed(4) }}</span>
+              <span>vector_similarity={{ Number(item.vector_similarity ?? 0).toFixed(4) }}</span>
             </div>
             <div class="result-text">{{ item.text }}</div>
           </div>
@@ -433,6 +466,10 @@ onBeforeUnmount(() => {
         <div class="form-row">
           <label>摘要（summary，字段必填；可先空着，之后在详情里补）</label>
           <textarea v-model="importForm.summary"></textarea>
+        </div>
+        <div class="form-row">
+          <label>文档版本（doc_version，可选；最多 200 字符）</label>
+          <input v-model="importForm.doc_version" type="text" />
         </div>
         <button class="btn primary" :disabled="importing" @click="submitImport">
           {{ importing ? '提交中…' : '提交建库' }}

@@ -1,6 +1,6 @@
 # CLI 参考
 
-`kb` 命令行与 MCP 工具覆盖相同的功能范围：建库、查状态、读取、检索。CLI **不提供**删除、修改 `name`/`summary`（这些只在 WebUI）。
+`kb` 命令行与 MCP 工具覆盖相同的功能范围：建库、查状态、读取、检索。CLI **不提供**删除、修改 `name`/`summary`/`doc_version`（这些只在 WebUI）。推荐的 agent 接入方式是 CLI + [skills/kb/SKILL.md](../skills/kb/SKILL.md)；MCP 是可选层。
 
 ## 基本用法
 
@@ -20,20 +20,20 @@ uv run kb [--config PATH] <command> [options]
 
 | 命令 | 作用 | 主要参数 |
 |---|---|---|
-| `import` | 提交异步建库任务 | `--source-type path|url --source --name --summary [--keep-source]` |
+| `import` | 提交异步建库任务 | `--source-type path|url --source --name --summary [--keep-source] [--doc-version]` |
 | `status` | 查询建库状态 | `kb_id` |
 | `list` | 列出所有未删除库（含状态） | 无 |
 | `find` | FTS 在 ready 库的 name+summary 中选库 | `query`（必填） |
-| `query` | 在指定库中混合检索 | `kb_id query [--topk N]` |
+| `query` | 在指定库中混合检索 | `kb_id query [--topk N] [--context N]` |
 | `get` | 查看知识库基本信息 | `kb_id` |
 
 ## 退出码与错误
 
-- `0`：成功
-- `1`：业务错误（`KBError`）
-- `2`：命令行用法错误（argparse）
+- `0`：成功（`list` 为空返回 0；`query`/`find` 的 confidence 为 high/low 返回 0；`import` 的 `duplicate=true` 返回 0）
+- `1`：无有效命中（仅 `query`/`find` 的 `confidence=none`；stdout 仍会输出包含低分 results 的完整 envelope）
+- `2`：错误（参数/配置/服务异常，包括 `KBError` 与 argparse 用法错误）
 - 人类可读模式下错误输出到 stderr：`错误[CODE]: message`
-- `--json` 模式下错误输出到 stdout：`{"error": {"code": "...", "message": "..."}}`（脚本处理时请检查退出码）
+- `--json` 模式下**正常结果输出到 stdout**，错误输出到 **stderr**：`{"error": {"code": "...", "message": "..."}}`（stdout 是数据通道，stderr 是错误通道）
 
 常见错误码：`INVALID`、`NOT_FOUND`、`KB_NOT_READY`、`UNSUPPORTED_FILE`、`EMBEDDING_FAILED`、`KB_ERROR`。详细含义见 [MCP 文档错误表](MCP.md#7-错误与异常)。
 
@@ -50,6 +50,7 @@ kb import \
   --name <名称> \
   --summary <摘要（可为空字符串）> \
   [--keep-source] \
+  [--doc-version <文档版本>] \
   [--json]
 ```
 
@@ -58,6 +59,7 @@ kb import \
 - `--name`：必填，非空
 - `--summary`：字段必填，允许 `--summary ""`
 - `--keep-source`：可选，是否在库目录保存原始文件（默认不保存）
+- `--doc-version`：可选文档版本（去首尾空白；空串归一为 `null`；超过 200 字符会截断）
 
 输出（`--json`）：
 
@@ -103,7 +105,7 @@ JSON 字段：`kb_id`、`status`、`error`、`created_at`、`updated_at`、`comp
 kb list [--json]
 ```
 
-列出所有未进回收站的知识库（**包含** `building`、`pending_summary`、`failed`、`ready`）。字段：`kb_id`、`name`、`summary`、`status`。
+列出所有未进回收站的知识库（**包含** `building`、`pending_summary`、`failed`、`ready`）。`--json` 字段：`kb_id`、`name`、`summary`、`status`、`chunk_count`、`source_doc`、`doc_version`、`updated_at`；无库时输出 `[]` 且退出码 0。
 
 人类输出：
 
@@ -123,11 +125,15 @@ kb find "洗衣机 故障代码" [--json]
 人类输出：
 
 ```
-20261218_095651_98ebafc7  score=1.4384  测试说明书
+confidence=high
+20261218_095651_98ebafc7  score=8.5265  测试说明书
     涵盖故障代码E1和清洁保养
 ```
 
-JSON 返回：`[{"kb_id","name","summary","score"}]`，按 `score` 降序；无匹配返回 `[]`。只返回 `ready` 库。
+JSON 返回 envelope：`{"results": [{"kb_id","name","summary","score"}], "confidence": "high|low|none", "reason": null|"..."}`。`results` 按 `score` 降序且**不做阈值过滤**；只返回 `ready` 库。无匹配时 `results=[]`、`confidence=none`、退出码 1。
+
+- `confidence` 由 top1 的 FTS 分数与 `confidence.find` 阈值决定
+- `find` 不返回 `kb_meta`
 
 > 想看全部库（含构建状态）请用 `kb list`，`kb find` 没有空 query 列全部的用法。
 
@@ -136,35 +142,52 @@ JSON 返回：`[{"kb_id","name","summary","score"}]`，按 `score` 降序；无�
 第二步检索：在指定 `ready` 知识库内做向量 + FTS + RRF 混合检索。
 
 ```bash
-kb query <kb_id> "故障代码 E1" [--topk 5] [--json]
+kb query <kb_id> "故障代码 E1" [--topk 5] [--context 2] [--json]
 ```
 
 - `kb_id`、`query` 必填；`--topk` 默认 5（正整数）
+- `--context N`：可选，附带命中块前后**各 N 个**相邻块，N 范围 0–50，默认 0（不输出 context 字段）
 - 库状态不是 `ready` → 错误 `KB_NOT_READY`
 - embedding 服务不可用 → 错误 `EMBEDDING_FAILED`（不做纯 FTS 降级）
 
-JSON 返回：
+JSON 返回 envelope：
 
 ```json
-[
-  {
-    "text": "滚筒洗衣机故障代码E1表示进水超时。请检查进水阀和进水管。",
-    "chunk_index": 0,
-    "score": 0.0328,
+{
+  "results": [
+    {
+      "text": "滚筒洗衣机故障代码E1表示进水超时。请检查进水阀和进水管。",
+      "chunk_index": 0,
+      "score": 0.0328,
+      "kb_id": "20261218_095651_98ebafc7",
+      "name": "测试说明书",
+      "vector_similarity": 0.5522,
+      "context_before": [{"chunk_index": 0, "text": "..."}],
+      "context_after": [{"chunk_index": 2, "text": "..."}]
+    }
+  ],
+  "confidence": "high",
+  "reason": null,
+  "kb_meta": {
     "kb_id": "20261218_095651_98ebafc7",
-    "name": "测试说明书"
+    "name": "测试说明书",
+    "source_doc": "manual.pdf",
+    "doc_version": "v1.2",
+    "imported_at": "2026-12-18T09:56:51+08:00",
+    "kb_updated_at": "2026-12-18T09:56:51+08:00"
   }
-]
+}
 ```
 
 人类输出：
 
 ```
-[1] chunk_index=0 score=0.0328
+confidence=high
+[1] chunk_index=0 score=0.0328 vector_similarity=0.5522
 滚筒洗衣机故障代码E1表示进水超时。请检查进水阀和进水管。
 ```
 
-`score` 是 RRF 融合分数，仅用于相对排序，不是概率。
+`score` 是 RRF 融合分数，仅用于相对排序，不是概率；`confidence` 基于 top1 的 `vector_similarity`（向量余弦相似度）与 `confidence.query` 阈值判定；`vector_similarity` 始终返回。`confidence:none` 时 results 仍可能包含低分命中，退出码为 1。`context=0` 时不输出 `context_before`/`context_after`；`context>0` 时按 chunk_index 升序，跨命中全局去重但主命中保留。
 
 ## get
 
@@ -172,7 +195,7 @@ JSON 返回：
 kb get <kb_id> [--json]
 ```
 
-返回基本信息：`kb_id`、`name`、`summary`、`status`、`source_type`、`source_ref`、`source_name`、`file_type`、`file_size`、`chunk_count`、`keep_source`、`created_at`、`updated_at`、`completed_at`、`error`。
+返回基本信息：`kb_id`、`name`、`summary`、`status`、`source_type`、`source_ref`、`source_name`、`file_type`、`file_size`、`chunk_count`、`keep_source`、`created_at`、`updated_at`、`completed_at`、`error`，以及 `doc_version`、`source_doc`、`imported_at`、`kb_updated_at` 等别名（保留原字段名）。
 
 ## 典型流程
 
@@ -192,5 +215,6 @@ uv run kb query <kb_id> "E1 怎么解决" --topk 5
 补充说明：
 
 - `get`/`status`/`query` 对回收站中的库按不存在处理；回收站只能通过 WebUI 查看/恢复/彻底删除。
-- 删除、修改 `name`/`summary` 请使用 WebUI（见 [WEBUI.md](WEBUI.md)）。
+- 删除、修改 `name`/`summary`/`doc_version` 请使用 WebUI（见 [WEBUI.md](WEBUI.md)）。
+- `query`/`find` 的 `confidence` 阈值在配置的 `confidence` 段；初始值需用 `scripts/eval_confidence.py` 校准。
 - CLI 与 MCP 共用同一个配置文件与数据目录；配置路径可通过 `--config` 或 `KB_CONFIG` 指定。

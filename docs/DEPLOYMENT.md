@@ -36,7 +36,7 @@ export npm_config_cache="$PWD/.npm"
 
 ```bash
 .venv/bin/kb --help
-.venv/bin/kb-mcp --help || true   # MCP server 等待 stdio，通常不打印 help
+.venv/bin/kb-mcp --help
 .venv/bin/kb-web --help || true
 ```
 
@@ -101,9 +101,11 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 - CLI：直接 `uv run kb ...` 或 `.venv/bin/kb ...`；确保使用同一份配置（`KB_CONFIG` 或默认路径）
 - MCP：按 [MCP.md](MCP.md) 给客户端配置 `.venv/bin/kb-mcp` 绝对路径；**务必让 MCP 子进程的配置指向同一个 `data_dir`**
+- Agent skill：把 `skills/kb/` 复制到目标 agent 的 skill 目录（Hermes 为 `~/.hermes/skills/`），按 [SKILL.md](../skills/kb/SKILL.md) 调整 `KB` 变量/可选 PATH；推荐优先用 CLI + skill 接入
 - 自检：
   ```bash
   .venv/bin/python scripts/mcp_smoke.py --config ~/.config/kb/config.yaml
+  .venv/bin/kb-mcp --check
   ```
 
 ## 6. 备份与恢复
@@ -138,7 +140,7 @@ systemctl --user restart kb-web.service
 
 说明：
 
-- 当前没有自动数据库迁移框架；若未来 schema 有变更，以仓库发布说明为准，升级前先备份
+- 没有通用迁移框架；`doc_version` 列会在启动时自动检测并用 `ALTER TABLE` 轻量迁移；其他 schema 变更仍以发布说明为准，升级前先备份
 - 升级 pypdfium2 或切块参数后：已建库不会自动按新切块策略重建；需要重新导入（或保留旧索引）
 - 前提仍是备份 `data_dir`
 
@@ -197,4 +199,6 @@ cd /ABS/PATH/TO/kb && uv run kb-web
 
 - 运行全部测试：`uv run pytest -q`
 - MCP 自检：`.venv/bin/python scripts/mcp_smoke.py --config ...`
+- 完整自检：`.venv/bin/kb-mcp --check`
+- confidence 阈值校准：`.venv/bin/python scripts/eval_confidence.py --input queries.json`
 - 详细接口/配置/架构文档见 [README](../README.md) 的文档索引

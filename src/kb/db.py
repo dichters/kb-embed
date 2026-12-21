@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS kb (
   source_type    TEXT NOT NULL,
   source_ref     TEXT NOT NULL,
   source_name    TEXT,
+  doc_version    TEXT,
   file_type      TEXT NOT NULL,
   file_md5       TEXT NOT NULL,
   file_size      INTEGER,
@@ -68,6 +69,10 @@ class MetadataDB:
     def _init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            # Lightweight migration: databases created before doc_version was added.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(kb)")}
+            if "doc_version" not in columns:
+                conn.execute("ALTER TABLE kb ADD COLUMN doc_version TEXT")
 
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict | None:
@@ -87,6 +92,7 @@ class MetadataDB:
         file_md5: str,
         file_size: int,
         keep_source: bool,
+        doc_version: str | None = None,
         chunk_strategy: str = "two-step-overlap-v2",
     ) -> tuple[dict, bool]:
         """Insert a building record, or return an existing duplicate.
@@ -110,10 +116,10 @@ class MetadataDB:
                     return dict(existing), False
                 conn.execute(
                     """INSERT INTO kb (kb_id, name, summary, status, error,
-                         source_type, source_ref, source_name, file_type, file_md5,
+                         source_type, source_ref, source_name, doc_version, file_type, file_md5,
                          file_size, keep_source, chunk_strategy, created_at, updated_at)
                        VALUES (?, ?, ?, 'building', NULL,
-                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         kb_id,
                         name,
@@ -121,6 +127,7 @@ class MetadataDB:
                         source_type,
                         source_ref,
                         source_name,
+                        doc_version,
                         file_type,
                         file_md5,
                         file_size,
@@ -250,14 +257,15 @@ class MetadataDB:
         error: str | None,
         updated_at: str,
         completed_at: str | None,
+        doc_version: str | None = None,
     ) -> bool:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute(
-                """UPDATE kb SET name = ?, summary = ?, status = ?, error = ?,
+                """UPDATE kb SET name = ?, summary = ?, doc_version = ?, status = ?, error = ?,
                        updated_at = ?, completed_at = ?
                    WHERE kb_id = ? AND trashed_at IS NULL""",
-                (name, summary, status, error, updated_at, completed_at, kb_id),
+                (name, summary, doc_version, status, error, updated_at, completed_at, kb_id),
             )
             ok = cur.rowcount == 1
             conn.execute("COMMIT")
