@@ -25,7 +25,7 @@
 
 ### 已确认不做的（一期边界）
 
-- 不考虑图片/OCR（用户自行解决后以文字/文件形式提供）
+- 独立图片文件（png/jpg 等）暂不直接支持；**PDF 扫描件/无文字层由 Indra OCR（CPU）自动处理**（2026-12-21 新增）
 - 不做直接粘贴正文输入
 - 不做跨库检索（两步检索替代）
 - 检索不做降级（embedding 不可用即报错）
@@ -190,7 +190,7 @@ building ──(构建成功且 summary 非空)──▶ ready
 ### 4.3 worker 流程
 
 1. 领取 `building` 任务（单个 worker 串行；构建耗时主要在 NPU embedding，可加简单并发控制）。
-2. 文本提取：PDF → **pypdfium2**（PDFium，pip 依赖、纯 CPU、Apache/BSD 许可；失败/空文本时可选回退 `pdftotext -layout`（若系统安装）→ `pypdf`）；HTML → trafilatura；MD/TXT → 直接读（UTF-8）。提取结果为空或过短 → 失败，错误信息写明（扫描版 PDF 请提示“无文字层，暂不支持 OCR”）。
+2. 文本提取：PDF → 文本层优先 **pypdfium2**（PDFium，pip 依赖、纯 CPU、Apache/BSD 许可；失败/空文本时可选回退 `pdftotext -layout`（若系统安装）→ `pypdf`）；**当文本层为空或少于 `ocr.min_text_chars`，或 `ocr.mode=always` 时，使用 CPU 的 Indra OCR**（`indra-ocr`，ONNX Runtime，不占 NPU；默认 `ocr.math=false`，首次 OCR 下载约 110MB 模型并缓存；`ocr.model_dir` 可指向本地模型目录）；HTML → trafilatura；MD/TXT → 直接读（UTF-8）。提取结果仍为空 → 失败并报错。
 3. 切块：复用 `chunk_text.py`（见 4.4），给每块编号 `chunk_index`。
 4. Embedding：调用 bge 服务 `POST /embed`，`{"texts": [...], "type": "passage"}`，每次 ≤64 条分批；查询用 `type: "query"`（服务端自动加 bge 前缀）。调用前 `/health` 校验服务可用及 `dim=512`；失败重试（有限次）后仍失败 → 任务失败。
 5. 在 `.tmp/<kb_id>/index.lance` 建 LanceDB 表 `chunks` 并建 ngram FTS 索引；核对行数=chunk 数。
@@ -328,7 +328,7 @@ worker:
 ### 7.2 依赖与运行
 
 - Python venv（`uv` 管理，`pyproject.toml` + `uv.lock` 锁定）：lancedb（验证过的版本）、pyarrow、fastapi、uvicorn、trafilatura、httpx/requests、pydantic、mcp 等。
-- 系统依赖：无强制系统依赖；PDF 提取用 `pypdfium2`。若系统另装了 `poppler-utils`，其 `pdftotext` 可作为回退路径。
+- 系统依赖：无强制系统依赖；PDF 文本层用 `pypdfium2`，扫描件 OCR 用 `indra-ocr`（pip 依赖：onnxruntime/opencv-python-headless/pypdfium2/huggingface_hub）；若系统另装了 `poppler-utils`，其 `pdftotext` 可作为文本层回退路径。
 - 服务：systemd 用户服务 `kb-service`（WebUI + worker），建议 linger 开启；已有 `bge-embedding.service` 提供 embedding。
 - **建议**：bge-embedding 服务目前监听 `0.0.0.0:8000` 且无认证；知识库只在本机调用，建议改为 `127.0.0.1:8000`。
 

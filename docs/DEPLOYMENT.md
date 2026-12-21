@@ -7,6 +7,7 @@
 - Python 3.10+ 和 [`uv`](https://docs.astral.sh/uv/)
 - Node.js 18+（只构建前端时需要；仓库不提交 `web/dist`）
 - 运行中的 embedding 服务（默认 `http://127.0.0.1:8000`，见 [CONFIG.md](CONFIG.md#embedding-服务契约现有-bge-服务)）
+- 扫描件 PDF 的 OCR 使用 CPU 的 Indra OCR（`uv sync` 已安装）。首次 OCR 需下载约 110MB 模型到 HuggingFace 缓存；离线部署可预先准备模型目录并在配置里设置 `ocr.model_dir`（受 `HF_ENDPOINT` 影响下载源）
 - 可选：`systemd`（用户服务）用于常驻 `kb-web`
 - 数据库/索引都在本地磁盘；建议数据目录所在盘有足够空间并纳入备份
 
@@ -179,6 +180,13 @@ cd /ABS/PATH/TO/kb && uv run kb-web
 - `curl http://127.0.0.1:8000/health` 检查 embedding 服务
 - 确认 `embedding.url`、`embedding.dim`（默认 512）
 - 当前不做纯 FTS 降级
+
+### 扫描件 PDF 构建失败 / OCR 报错
+
+- 检查 `ocr.enabled` 和 `ocr.mode`（默认 `fallback`：仅文本层为空/过短时 OCR）
+- 首次 OCR 需要下载 Indra 模型：确认可访问 HuggingFace（可设置 `HF_ENDPOINT`）或通过 `ocr.model_dir` 指定本地模型目录
+- 查看 `kb_status` 的 `error` 与 worker 日志；`EXTRACTION_FAILED` 一般表示文本层与 OCR 都未提取到文字
+- OCR 走 CPU，与 bge NPU 服务不冲突；多页大文档会明显更慢
 
 ### 回收站/删除相关
 

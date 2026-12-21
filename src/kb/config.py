@@ -32,6 +32,7 @@ class Config:
     chunk_window: int = 120
     chunk_backoff: int = 2
     max_download_bytes: int = 100 * 1024 * 1024
+    ocr: "OcrConfig" = field(default_factory=lambda: OcrConfig())
 
     # ----- derived paths -----
     @property
@@ -61,6 +62,21 @@ class Config:
     def ensure_dirs(self) -> None:
         for path in (self.data_dir, self.trash_dir, self.staging_dir, self.tmp_dir):
             path.mkdir(parents=True, exist_ok=True)
+
+
+@dataclass
+class OcrConfig:
+    """CPU OCR settings for PDFs without a usable text layer (Indra OCR)."""
+
+    enabled: bool = True
+    # fallback: 先用 PDF 文本层，文本为空/过短时走 OCR
+    # always:   所有 PDF 交给 Indra（其 auto 模式：文本层可用则读文本层，否则 OCR）
+    mode: str = "fallback"
+    threads: int = 2
+    dpi: float = 200.0
+    math: bool = False
+    model_dir: str = ""
+    min_text_chars: int = 1
 
 
 def _as_str(value: Any, default: str) -> str:
@@ -114,6 +130,7 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     auth = web.get("auth") or {}
     worker = data.get("worker") or {}
     chunking = data.get("chunking") or {}
+    ocr = data.get("ocr") or {}
 
     data_dir = data.get("data_dir", DEFAULT_DATA_DIR)
     if isinstance(data_dir, str):
@@ -139,9 +156,22 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         chunk_window=_as_int(chunking.get("window"), 120),
         chunk_backoff=_as_int(chunking.get("backoff"), 2),
         max_download_bytes=_as_int(data.get("max_download_bytes"), 100 * 1024 * 1024),
+        ocr=OcrConfig(
+            enabled=_as_bool(ocr.get("enabled"), True),
+            mode=_as_str(ocr.get("mode"), "fallback"),
+            threads=_as_int(ocr.get("threads"), 2),
+            dpi=_as_float(ocr.get("dpi"), 200.0),
+            math=_as_bool(ocr.get("math"), False),
+            model_dir=_as_str(ocr.get("model_dir"), ""),
+            min_text_chars=_as_int(ocr.get("min_text_chars"), 1),
+        ),
     )
     if cfg.web_auth_enabled and not cfg.web_auth_token:
         raise ValueError("web.auth.enabled 为 true 时必须配置 web.auth.token")
     if cfg.chunk_first_max < 1 or cfg.chunk_window < 1 or cfg.chunk_backoff < 0:
         raise ValueError("chunking 参数非法: first_max>=1, window>=1, backoff>=0")
+    if cfg.ocr.mode not in ("fallback", "always"):
+        raise ValueError("ocr.mode 只能是 fallback 或 always")
+    if cfg.ocr.threads < 1 or cfg.ocr.dpi <= 0 or cfg.ocr.min_text_chars < 1:
+        raise ValueError("ocr 参数非法: threads>=1, dpi>0, min_text_chars>=1")
     return cfg

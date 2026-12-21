@@ -110,7 +110,7 @@ Base URL：`http://<web.host>:<web.port>`（默认 `http://127.0.0.1:8080`）。
 | `name` | 是 | 知识库名称 |
 | `summary` | 是 | 摘要（可为空字符串） |
 | `keep_source` | 否 | `true`/`false`，默认 false |
-| `file` | 二选一 | 上传的文件（PDF/HTML/MD/TXT） |
+| `file` | 二选一 | 上传的文件（PDF/HTML/MD/TXT；PDF 扫描件会自动 OCR） |
 | `url` | 二选一 | 可下载的 http/https URL |
 
 `file` 和 `url` 必须且只能提供一个；上传文件大小受 `max_download_bytes` 限制。

@@ -33,7 +33,8 @@
 | `src/kb/config.py` | YAML 配置加载、默认值与校验 |
 | `src/kb/db.py` | SQLite schema、导入去重、状态更新、查询、回收站标记 |
 | `src/kb/chunking.py` | `two-step-overlap-v2` 切块（纯函数） |
-| `src/kb/extract.py` | 类型识别；PDF（pypdfium2→pdftotext→pypdf）、HTML(trafilatura)、MD/TXT；URL 下载 |
+| `src/kb/extract.py` | 类型识别；PDF（文本层 pypdfium2→pdftotext→pypdf，扫描件回退 Indra OCR）、HTML(trafilatura)、MD/TXT；URL 下载 |
+| `src/kb/ocr.py` | Indra OCR 懒加载/缓存（CPU ONNX Runtime），扫描件 PDF 转纯文本 |
 | `src/kb/embedding.py` | bge embedding 客户端（健康检查、分批、类型 query/passage、维度校验） |
 | `src/kb/vectorstore.py` | LanceDB chunks 建库/混合查询；catalog.lance FTS 重建/查询 |
 | `src/kb/worker.py` | 异步构建：提取→切块→embedding→索引→原子提交；失败处理 |
@@ -110,7 +111,7 @@ building ──(构建成功且 summary 非空)──▶ ready
    - 识别类型（扩展名/Content-Type/内容嗅探）、计算 md5/大小
    - 事务内查重：命中返回已有 `kb_id`；否则生成新 id、写 `building` 记录（URL 先把文件放到 `.staging/<kb_id>/`，Web 上传文件在 `.staging/upload-*/`）
 2. worker 领取 `building`（单线程；只处理未删除行）：
-   - 提取文本（空 → 失败）
+   - 提取文本：PDF 文本层优先；文本层为空/过短且 `ocr.enabled=true` 时调用 Indra OCR（空 → 失败）
    - 切块（配置参数）
    - 检查 embedding `/health` 并校验 dim，分批调用 `embed(type=passage)`
    - 在 `.tmp/<kb_id>/index.lance` 建表与 FTS 索引；`keep_source=true` 时复制 `source.<ext>`
@@ -177,7 +178,8 @@ MCP 工具把业务错误转换为工具调用错误（消息含 `CODE: message`
 - worker 单线程（`worker.concurrency` 目前保持 1）；大文档导入时间取决于 embedding 速度
 - `catalog.lance` 在并发查询时重建可能短暂返回空结果（读取失败被捕获为 `[]`）；对个人/小团队场景可接受
 - 没有自动数据库迁移机制；升级前备份
-- 不做 OCR、图片/表格结构重建；PDF 提取能力取决于所选库（pypdfium2 默认）
+- 独立图片文件（png/jpg 等）尚未作为知识库输入类型支持；PDF 扫描件 OCR 已通过 Indra OCR 支持（CPU，首次使用下载模型，默认不加载数学公式模型）
+- PDF 提取质量取决于库与扫描件质量（pypdfium2 默认；Indra OCR 形近字可能有误差）
 - 切块参数变更不会自动重建已有库
 - `find` 仅 FTS，不保证召回同义词；可用 `list` 扫全部库名+摘要作为补充
 - MCP/CLI 的 `import` 依赖 `kb-web` 的 worker 运行；若只使用 CLI/MCP，请确保 `kb-web` 常驻
@@ -189,6 +191,7 @@ MCP 工具把业务错误转换为工具调用错误（消息含 `CODE: message`
 - `test_chunking.py`：切块规则（短句粘连、段落边界、超长硬切、首超窗口、重叠、参数）
 - `test_core.py`：建库/ready、去重、空摘要→pending→ready、失败与重试、embedding 失败、回收站生命周期、中断恢复、keep_source
 - `test_sources.py`：URL 导入与 staging 清理、不支持类型拒绝、PDF(pypdfium2) 导入
+- `test_ocr.py`：OCR 回退触发条件、`mode=always`、禁用 OCR、worker 使用 OCR 的完整建库流程、配置加载
 - `test_webapp.py`：Web 上传/状态轮询/query/patch/删除恢复彻底删除/重复导入、鉴权
 
-运行：`uv run pytest -q`（当前 22 passed）。
+运行：`uv run pytest -q`（当前 28 passed）。
