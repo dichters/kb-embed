@@ -9,23 +9,33 @@ description: 查询本地知识库（电器说明书/设备手册等）。涉及
 
 ## 安装（给部署者）
 
-1. 将本目录（`skills/kb/`）复制到目标 agent 的 skill 目录，例如 Hermes：`cp -r skills/kb ~/.hermes/skills/`；其他 agent 放到其对应的 skill 目录即可。SKILL.md 是纯 Markdown + YAML frontmatter，不绑定特定 agent 加载器；最差情况也可以当 prompt 附件交给模型。
-2. 确认 `kb` 可执行文件路径；本机默认：
+1. 安装 CLI（建议用 uv；也可 `pip install kb-embed`）：
    ```bash
-   KB=/home/dichters/shared_workspace/kb/.venv/bin/kb
+   uv tool install kb-embed
+   # 或：pip install kb-embed
+   kb --help
    ```
-   如果部署路径不同，修改上面的变量；也可以把 `kb` 软链或加入 PATH：
+2. 安装 skill 到目标 agent 的 skill 目录。`kb` 包内置了 SKILL.md，可用以下命令复制到指定目录（目录本身由你指定）：
    ```bash
-   ln -s /path/to/kb/.venv/bin/kb ~/.local/bin/kb
-   ```
-3. 查询依赖运行中的 embedding 服务；建库（`import`）依赖运行中的 `kb-web` 服务（worker 执行构建）。配置默认在 `~/.config/kb/config.yaml`，非默认路径时设置 `KB_CONFIG`。
-4. 验证：
-   ```bash
-   $KB list --json
-   ```
-   能返回 JSON 数组即接入成功。检索/建库语义见下文。
+   # Hermes 示例
+   kb skill --install ~/.hermes/skills/kb
 
-> 以下命令统一用 `$KB` 变量，且 agent 应优先使用 `--json`（stdout 是数据通道，错误 JSON 在 stderr）。
+   # 查看内置 SKILL.md 路径 / 内容
+   kb skill
+   kb skill --print
+   ```
+   也可以手动把本 `skills/kb/` 目录复制到目标 agent 的 skill 目录。SKILL.md 是纯 Markdown + YAML frontmatter，不绑定特定 agent 加载器；最差情况也可以当 prompt 附件交给模型。
+3. **embedding 服务由用户自行提供**：启动一个 OpenAI-compatible embeddings HTTP 服务，并在 `~/.config/kb/config.yaml` 的 `embedding` 段配置（`protocol: openai`、`url`、`model`、`dim`、可选 `api_key`/`query_prefix`/`passage_prefix`）。本包不内置 embedding 模型或服务。
+4. 建库（`import`）依赖运行中的 `kb-web` 服务（worker 执行构建）；仅查询不需要 worker。配置默认在 `~/.config/kb/config.yaml`，非默认路径时设置 `KB_CONFIG`。
+5. 验证：
+   ```bash
+   KB=${KB:-kb}
+   $KB list --json
+   kb-mcp --check     # 可选 MCP/配置自检
+   ```
+   能返回 JSON 数组即接入成功；`kb-mcp --check` 会同时确认 embedding 服务可达。
+
+> 以下命令统一用 `KB=${KB:-kb}`（可覆盖为自定义路径），且 agent 应优先使用 `--json`（stdout 是数据通道，错误 JSON 在 stderr）。
 
 ## 决策规则：什么时候查
 

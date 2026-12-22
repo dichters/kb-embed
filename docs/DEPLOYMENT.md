@@ -5,8 +5,8 @@
 ## 1. 前置条件
 
 - Python 3.10+ 和 [`uv`](https://docs.astral.sh/uv/)
-- Node.js 18+（只构建前端时需要；仓库不提交 `web/dist`）
-- 运行中的 embedding 服务（默认 `http://127.0.0.1:8000`，见 [CONFIG.md](CONFIG.md#embedding-服务契约现有-bge-服务)）
+- Node.js 18+（只构建前端时需要；构建产物需同步到包内 `src/kb/web_dist` 再打包）
+- 自行提供的 OpenAI-compatible embedding 服务（配置见 [CONFIG.md](CONFIG.md#embedding-服务契约openai-compatible)）
 - 扫描件 PDF 的 OCR 使用 CPU 的 Indra OCR（`uv sync` 已安装）。首次 OCR 需下载约 110MB 模型到 HuggingFace 缓存；离线部署可预先准备模型目录并在配置里设置 `ocr.model_dir`（受 `HF_ENDPOINT` 影响下载源）
 - 可选：`systemd`（用户服务）用于常驻 `kb-web`
 - 数据库/索引都在本地磁盘；建议数据目录所在盘有足够空间并纳入备份
@@ -14,6 +14,20 @@
 > 目前 `kb-web` 与 worker 是同一个进程。MCP/CLI 的 `import` 需要 `kb-web` 在运行（构建任务由它处理）。
 
 ## 2. 安装
+
+### 方式 A：从 PyPI 安装（推荐给使用者）
+
+```bash
+uv tool install kb-embed
+# 或 pip install kb-embed
+
+kb --help
+kb skill --install ~/.hermes/skills/kb   # 按目标 agent 调整目录
+```
+
+用户需自行提供 OpenAI-compatible embedding 服务并在配置中填写（见 [CONFIG.md](CONFIG.md)）。`kb-web` 自动使用包内的 `web_dist`。
+
+### 方式 B：从源码安装（开发/部署机）
 
 ```bash
 cd /ABS/PATH/TO/kb
@@ -23,6 +37,9 @@ cd web
 npm install
 npm run build
 cd ..
+
+# 打包/发布用：把构建后的前端同步进包内
+rm -rf src/kb/web_dist && cp -r web/dist src/kb/web_dist
 ```
 
 如果环境不允许写 `~/.cache` / npm 缓存，可设置：
@@ -81,7 +98,7 @@ journalctl --user -u kb-web.service -f
 示例 unit 做了两件事：
 
 - `Environment=KB_CONFIG=...`：与 CLI/MCP 使用同一配置（如果使用默认配置，可去掉这行）
-- `After/Wants=network-online.target`，并假定 `bge-embedding.service` 是另一个用户服务；根据你的 embedding 部署调整依赖
+- `After/Wants=network-online.target`；如果你的 embedding 服务是独立 systemd 服务，可自行追加 `After=`；示例 unit 不绑定具体 embedding 实现
 
 验证健康检查：
 
@@ -179,8 +196,9 @@ cd /ABS/PATH/TO/kb && uv run kb-web
 
 ### 查询报 `EMBEDDING_FAILED`
 
-- `curl http://127.0.0.1:8000/health` 检查 embedding 服务
-- 确认 `embedding.url`、`embedding.dim`（默认 512）
+- 运行 `kb-mcp --check`（或 curl `POST {embedding.url}/embeddings`）检查 OpenAI-compatible embedding 服务
+- 确认 `embedding.url`（base URL，通常包含 `/v1`）、`embedding.model`、`embedding.dim`（默认 512）
+- 旧 `/health` + `/embed` 协议已移除；服务需提供标准 `/embeddings` 端点
 - 当前不做纯 FTS 降级
 
 ### 扫描件 PDF 构建失败 / OCR 报错
@@ -188,7 +206,7 @@ cd /ABS/PATH/TO/kb && uv run kb-web
 - 检查 `ocr.enabled` 和 `ocr.mode`（默认 `fallback`：仅文本层为空/过短时 OCR）
 - 首次 OCR 需要下载 Indra 模型：确认可访问 HuggingFace（可设置 `HF_ENDPOINT`）或通过 `ocr.model_dir` 指定本地模型目录
 - 查看 `kb_status` 的 `error` 与 worker 日志；`EXTRACTION_FAILED` 一般表示文本层与 OCR 都未提取到文字
-- OCR 走 CPU，与 bge NPU 服务不冲突；多页大文档会明显更慢
+- OCR 走 CPU，与 embedding 服务不冲突；多页大文档会明显更慢
 
 ### 回收站/删除相关
 

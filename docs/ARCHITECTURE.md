@@ -18,7 +18,7 @@
           ┌──────────────────┼────────────────────┐
           ▼                  ▼                    ▼
    extract / chunking   embedding HTTP 服务   LanceDB <kb_id>/index.lance
-   (pypdfium2等)        (bge, /health /embed)  (chunks 表 + ngram FTS)
+   (pypdfium2等)     (OpenAI-compatible /embeddings)  (chunks 表 + ngram FTS)
 ```
 
 - 入口：CLI、MCP（stdio）、WebUI（HTTP）
@@ -35,7 +35,7 @@
 | `src/kb/chunking.py` | `two-step-overlap-v2` 切块（纯函数） |
 | `src/kb/extract.py` | 类型识别；PDF（文本层 pypdfium2→pdftotext→pypdf，扫描件回退 Indra OCR）、HTML(trafilatura)、MD/TXT；URL 下载 |
 | `src/kb/ocr.py` | Indra OCR 懒加载/缓存（CPU ONNX Runtime），扫描件 PDF 转纯文本 |
-| `src/kb/embedding.py` | bge embedding 客户端（健康检查、分批、类型 query/passage、维度校验） |
+| `src/kb/embedding.py` | OpenAI-compatible embeddings 客户端（`/embeddings` 分批、前缀、探针健康检查、维度校验） |
 | `src/kb/vectorstore.py` | LanceDB chunks 建库/混合查询；计算 vector_similarity；辅助上下文块读取与 FTS raw score（eval）；catalog.lance FTS 重建/查询 |
 | `src/kb/worker.py` | 异步构建：提取→切块→embedding→索引→原子提交；失败处理 |
 | `src/kb/service.py` | 高层业务：import/status/list/find/query/get；confidence gate、envelope、context、doc_version；WebUI 修改/删除/恢复/彻底删除；恢复中断任务 |
@@ -113,7 +113,7 @@ building ──(构建成功且 summary 非空)──▶ ready
 2. worker 领取 `building`（单线程；只处理未删除行）：
    - 提取文本：PDF 文本层优先；文本层为空/过短且 `ocr.enabled=true` 时调用 Indra OCR（空 → 失败）
    - 切块（配置参数）
-   - 检查 embedding `/health` 并校验 dim，分批调用 `embed(type=passage)`
+   - 通过 embeddings 探针检查服务并校验 dim，分批调用 `POST {url}/embeddings` 写入 passage 向量
    - 在 `.tmp/<kb_id>/index.lance` 建表与 FTS 索引；`keep_source=true` 时复制 `source.<ext>`
    - 获取写锁后再检查库状态/是否被删除，移动临时目录到正式目录，更新状态（`ready` 或 `pending_summary`），重建 catalog
    - 清理 staging；失败时写 `failed` + `error`，清理临时与暂存
@@ -197,7 +197,8 @@ MCP 工具把业务错误转换为工具调用错误（消息含 `CODE: message`
 - `test_sources.py`：URL 导入与 staging 清理、不支持类型拒绝、PDF(pypdfium2) 导入
 - `test_ocr.py`：OCR 回退触发条件、`mode=always`、禁用 OCR、worker 使用 OCR 的完整建库流程、配置加载
 - `test_confidence.py`：confidence gate（向量/FTS 阈值）、results 不过滤、doc_version/元数据别名、context 去重与校验、配置加载
-- `test_cli.py`：退出码 0/1/2、envelope、--json 错误输出到 stderr、doc_version 参数
+- `test_cli.py`：退出码 0/1/2、envelope、--json 错误输出到 stderr、doc_version 参数、skill 命令
+- `test_embedding.py`：OpenAI-compatible embeddings 请求/响应、API key、批量/前缀、探针 health、维度校验、配置加载
 - `test_webapp.py`：Web 上传/状态轮询/query/patch/删除恢复彻底删除/重复导入、鉴权
 
-运行：`uv run pytest -q`（当前 42 passed）。
+运行：`uv run pytest -q`（当前 48 passed）。

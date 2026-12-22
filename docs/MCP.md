@@ -35,13 +35,12 @@
 
 按顺序确认：
 
-1. **已安装依赖**：仓库下存在 `.venv/bin/kb-mcp`（执行过 `uv sync`）。
-2. **embedding 服务可用**：
+1. **已安装**：PyPI 安装（`uv tool install kb-embed` / `pip install kb-embed`）后使用 `kb-mcp`；源码环境则存在 `.venv/bin/kb-mcp`（执行过 `uv sync`）。
+2. **embedding 服务可用**（用户自行提供的 OpenAI-compatible 服务）：
    ```bash
-   curl -s http://127.0.0.1:8000/health
-   # {"status":"ok","model":"bge-small-zh-v1.5","dim":512,...}
+   /ABS/PATH/TO/kb/.venv/bin/kb-mcp --check
    ```
-   如果修改了 `embedding.url`，以配置为准。
+   `kb-mcp --check` 会用一条极小的 embeddings 探针确认服务可达和维度；如果是 PyPI 安装，直接运行 `kb-mcp --check`。
 3. **配置文件正确**：
    - 默认路径：`~/.config/kb/config.yaml`
    - 或自定义路径，通过环境变量 `KB_CONFIG` 传给 MCP 子进程
@@ -390,7 +389,7 @@ kb_list result:
 | `NOT_FOUND` | kb_id 不存在或在回收站 | 用 `kb_list` 检查 |
 | `KB_NOT_READY` | 库不是 `ready`（building/pending_summary/failed 或索引缺失） | 用 `kb_status` 查看；等待或让用户在 WebUI 补 summary；failed 需重新导入 |
 | `UNSUPPORTED_FILE` | 文件类型不支持或无法识别 | 仅支持 PDF/HTML/MD/TXT；检查扩展名/内容 |
-| `EMBEDDING_FAILED` | embedding 服务不可用/超时/维度不匹配 | 检查 embedding 服务 `/health` 和配置 `embedding.*` |
+| `EMBEDDING_FAILED` | embedding 服务不可用/超时/维度不匹配 | 检查 OpenAI-compatible 服务（`POST {embedding.url}/embeddings`）和配置 `embedding.*`；可运行 `kb-mcp --check` |
 | `KB_ERROR` | 其他内部错误 | 查看服务端日志/手动运行 kb-mcp 看 stderr |
 
 > 构建阶段失败（如 PDF 无文字、embedding 调用失败）不会在 `kb_import` 时抛出，而是体现在 `kb_status` 的 `status="failed"` 与 `error` 字段中。
@@ -433,8 +432,9 @@ kb_list result:
 
 ### `kb_query` 报 `EMBEDDING_FAILED`
 
-- 检查 `curl http://127.0.0.1:8000/health` 或配置的 embedding URL。
+- 确认已配置并运行 OpenAI-compatible embedding 服务；运行 `kb-mcp --check` 看探测结果。
 - 确认模型维度（默认 512）与配置 `embedding.dim` 一致；embedding 服务未运行时查询**不会降级**为纯 FTS，而是直接报错。
+- 旧的 `/health` + `/embed` 自定义协议已移除；请使用 `POST {embedding.url}/embeddings` 的标准接口。
 
 ### `KB_NOT_READY` / `pending_summary` 卡住
 

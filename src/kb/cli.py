@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
+from pathlib import Path
 
 from .config import load_config
 from .errors import KBError
@@ -18,6 +20,40 @@ def _print_json(obj, *, file=None) -> None:
 def _short(text: str | None, width: int = 60) -> str:
     text = (text or "").replace("\n", " ").strip()
     return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def _skill_path() -> Path:
+    package_path = Path(__file__).resolve().parent / "skills" / "kb" / "SKILL.md"
+    if package_path.exists():
+        return package_path
+    repo_path = Path(__file__).resolve().parents[2] / "skills" / "kb" / "SKILL.md"
+    if repo_path.exists():
+        return repo_path
+    raise KBError("未找到内置 SKILL.md")
+
+
+def _run_skill_command(args) -> int:
+    path = _skill_path()
+    if args.print_content:
+        content = path.read_text(encoding="utf-8")
+        if args.json:
+            _print_json({"path": str(path), "content": content})
+        else:
+            sys.stdout.write(content)
+        return 0
+    if args.install:
+        target = Path(args.install).expanduser()
+        target.mkdir(parents=True, exist_ok=True)
+        destination = target / "SKILL.md"
+        shutil.copy2(path, destination)
+        result = {"installed": str(destination)}
+    else:
+        result = {"path": str(path)}
+    if args.json:
+        _print_json(result)
+    else:
+        print(result.get("installed") or result["path"])
+    return 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -56,6 +92,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_get.add_argument("kb_id")
     p_get.add_argument("--json", action="store_true")
 
+    p_skill = sub.add_parser("skill", help="定位或安装内置 agent skill（SKILL.md）")
+    skill_group = p_skill.add_mutually_exclusive_group()
+    skill_group.add_argument("--print", dest="print_content", action="store_true", help="输出 SKILL.md 内容")
+    skill_group.add_argument("--install", metavar="DIR", help="复制 SKILL.md 到 DIR/SKILL.md")
+    p_skill.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -64,6 +106,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     service = None
     try:
+        if args.command == "skill":
+            return _run_skill_command(args)
+
         config = load_config(args.config)
         service = KnowledgeBaseService(config)
 

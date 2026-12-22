@@ -1,9 +1,27 @@
 [project]
-name = "local-kb"
+name = "kb-embed"
 version = "0.1.0"
-description = "Local generic knowledge base with LanceDB hybrid retrieval (two-step find/query)"
+description = "Local knowledge base with LanceDB hybrid retrieval, PDF/OCR, CLI, MCP and WebUI"
 readme = "README.md"
 requires-python = ">=3.10"
+authors = [{ name = "dichters" }]
+license = { text = "MIT" }
+keywords = [
+    "knowledge-base",
+    "rag",
+    "lancedb",
+    "embeddings",
+    "mcp",
+    "pdf",
+    "ocr",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "lancedb>=0.20",
     "pyarrow",
@@ -19,6 +37,11 @@ dependencies = [
     "indra-ocr>=1.3.1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/dichters/kb-embed"
+Repository = "https://github.com/dichters/kb-embed"
+Issues = "https://github.com/dichters/kb-embed/issues"
+
 [project.scripts]
 kb = "kb.cli:main"
 kb-mcp = "kb.mcp_server:main"
@@ -30,6 +53,25 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kb"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/kb/SKILL.md" = "kb/skills/kb/SKILL.md"
+"config.example.yaml" = "kb/config.example.yaml"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/skills",
+    "/docs",
+    "/deploy",
+    "/scripts",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/config.example.yaml",
+    "/pyproject.toml",
+    "/uv.lock",
+]
 
 [tool.uv]
 package = true
