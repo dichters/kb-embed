@@ -278,7 +278,7 @@ def download_url(
         with httpx.Client(
             follow_redirects=True,
             timeout=httpx.Timeout(timeout),
-            headers={"User-Agent": "local-kb/0.1"},
+            headers={"User-Agent": "kb-embed/0.1"},
         ) as client:
             with client.stream("GET", url) as response:
                 response.raise_for_status()

@@ -225,10 +225,13 @@ def create_app(config: Config | None = None, *, embedding_client=None) -> FastAP
         """Unauthenticated health probe for monitoring / systemd checks."""
         return {"status": "ok", "version": __version__}
 
-    dist_dir = Path(
-        os.environ.get("KB_WEB_DIST")
-        or (Path(__file__).resolve().parents[2] / "web" / "dist")
-    )
+    env_dist = os.environ.get("KB_WEB_DIST")
+    if env_dist:
+        dist_dir = Path(env_dist)
+    else:
+        repo_dist = Path(__file__).resolve().parents[2] / "web" / "dist"
+        package_dist = Path(__file__).resolve().parent / "web_dist"
+        dist_dir = repo_dist if repo_dist.exists() else package_dist
     if (dist_dir / "index.html").exists():
         app.mount("/", StaticFiles(directory=str(dist_dir), html=True), name="static")
     else:

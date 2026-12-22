@@ -14,6 +14,7 @@
 | [docs/WEBUI.md](docs/WEBUI.md) | WebUI 使用说明、Web API 接口与 curl 示例、鉴权 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置项全表、数据目录结构、embedding 服务契约 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 安装、构建、systemd 部署、备份、升级、故障排查 |
+| [docs/PUBLISHING.md](docs/PUBLISHING.md) | 构建/发布 PyPI 包（kb-embed）、wheel 检查、发布流程 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 模块结构、状态机、存储 schema、权限矩阵、并发与恢复 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 设计文档（v2 + v3 agent 产品形态增补） |
 | [docs/CHUNKING_STRATEGY.md](docs/CHUNKING_STRATEGY.md) | 两步切块策略 |
@@ -37,12 +38,31 @@
 
 ## 快速开始
 
+### 从 PyPI 安装（agent/用户推荐）
+
+```bash
+uv tool install kb-embed
+# 或：pip install kb-embed
+
+kb --help
+kb skill --install ~/.hermes/skills/kb   # 把内置 SKILL.md 安装到目标 agent 的 skill 目录
+
+# 配置 ~/.config/kb/config.yaml（data_dir 与 embedding 段）后启动 WebUI + worker
+kb-web
+```
+
+- 包名：`kb-embed`；提供的命令：`kb`、`kb-mcp`、`kb-web`
+- **embedding 服务由用户自行提供**（OpenAI-compatible `/embeddings`），在 `~/.config/kb/config.yaml` 的 `embedding` 段配置；详见 [docs/CONFIG.md](docs/CONFIG.md)
+- `kb-web` 是 WebUI + 后台 worker；建库（`import`）时保持它运行
+- 首次 OCR 仍会从 HuggingFace 下载 Indra 模型（约 110MB，可用 `ocr.model_dir` 指定本地模型）
+
 ### 0. 前置条件
 
 - Python 3.10+ 与 [`uv`](https://docs.astral.sh/uv/)
 - Node.js 18+（仅构建 Web 前端需要；已构建的 `web/dist` 可直接使用）
-- 运行中的 embedding 服务，默认 `http://127.0.0.1:8000`，模型 bge-small-zh-v1.5，dim=512
-  - 需提供 `GET /health` 与 `POST /embed`（`{"texts": [...], "type": "query"|"passage"}`，单次最多 64 条）
+- 自行提供的 **OpenAI-compatible embedding 服务**，配置在 `embedding.url`/`model`/`dim`；默认配置指向 `http://127.0.0.1:8000/v1`、`bge-small-zh-v1.5`、dim=512（按你的实际服务修改）
+  - 调用 `POST {embedding.url}/embeddings`，请求 `{"model": ..., "input": [...]}`，响应 `data[].embedding`
+  - 模型需要指令前缀时，在 `embedding.query_prefix` / `embedding.passage_prefix` 配置
 - 扫描件 PDF OCR 使用 [Indra OCR](https://github.com/datalab-to/indra)（`uv sync` 已安装，CPU 运行，不占 NPU）；首次 OCR 会自动下载约 110MB 模型到 HuggingFace 缓存，也可以用配置 `ocr.model_dir` 指向本地模型目录
 
 ### 1. 安装依赖并构建前端
@@ -56,6 +76,8 @@ cd web
 npm install
 npm run build
 cd ..
+# 如果是发布/打包，需要把构建产物同步到包内资源目录（见 docs/PUBLISHING.md）
+rm -rf src/kb/web_dist && cp -r web/dist src/kb/web_dist
 ```
 
 > 如果使用受限环境，可把缓存放到可写目录，例如：
@@ -72,7 +94,7 @@ mkdir -p ~/.config/kb
 cp config.example.yaml ~/.config/kb/config.yaml
 ```
 
-至少按需修改 `data_dir`、`embedding.url`、`web.host/port`；详见 [docs/CONFIG.md](docs/CONFIG.md)。也可以用环境变量 `KB_CONFIG` 指定其他配置文件。
+至少按需修改 `data_dir`、`embedding.url`、`embedding.model`、`embedding.dim`、`web.host/port`；详见 [docs/CONFIG.md](docs/CONFIG.md)。也可以用环境变量 `KB_CONFIG` 指定其他配置文件。
 
 ### 3. 启动 WebUI + 后台 worker
 
@@ -97,13 +119,13 @@ uv run kb query <kb_id> "E1 怎么解决" --topk 5
 
 ### 5. 接入 MCP 客户端
 
-MCP server 可执行文件为仓库虚拟环境中的 `.venv/bin/kb-mcp`（或等价地使用 `.venv/bin/python -m kb.mcp_server`），stdio 传输。最常见配置：
+MCP server 是 stdio 传输；从 PyPI 安装后可直接用 `kb-mcp` 命令，源码环境则用 `.venv/bin/kb-mcp`（等价于 `.venv/bin/python -m kb.mcp_server`）。最常见配置：
 
 ```json
 {
   "mcpServers": {
     "local-kb": {
-      "command": "/ABS/PATH/TO/kb/.venv/bin/kb-mcp",
+      "command": "kb-mcp",
       "args": [],
       "env": {
         "KB_CONFIG": "/home/YOUR_USER/.config/kb/config.yaml"
@@ -133,7 +155,7 @@ kb/
 │   ├── chunking.py         # 两步切块 two-step-overlap-v2
 │   ├── extract.py          # PDF/HTML/MD/TXT 提取 + URL 下载
 │   ├── ocr.py              # Indra OCR 集成（扫描件 PDF，CPU）
-│   ├── embedding.py        # bge embedding 服务客户端
+│   ├── embedding.py        # OpenAI-compatible embeddings 客户端
 │   ├── vectorstore.py      # LanceDB chunks 索引 + catalog FTS
 │   ├── worker.py           # 异步构建 worker
 │   ├── service.py          # 核心业务操作
@@ -174,7 +196,7 @@ kb/
 uv run pytest -q
 ```
 
-当前测试覆盖：切块规则、状态流转、去重、空摘要、失败与重试、回收站、中断恢复、URL 导入、HTML/PDF 提取、OCR 回退、confidence 阈值、context 扩展、doc_version/元数据别名、CLI 退出码、Web API 与鉴权等（当前 42 passed）。
+当前测试覆盖：切块规则、状态流转、去重、空摘要、失败与重试、回收站、中断恢复、URL 导入、HTML/PDF 提取、OCR 回退、confidence 阈值、context 扩展、doc_version/元数据别名、OpenAI-compatible embedding 客户端、CLI 退出码/skill、Web API 与鉴权等（当前 48 passed）。
 
 ## 关键行为速览
 

@@ -1,6 +1,6 @@
 [Unit]
 Description=Local KB Web UI + Worker
-After=network-online.target bge-embedding.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]

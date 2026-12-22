@@ -1,6 +1,6 @@
 # CLI 参考
 
-`kb` 命令行与 MCP 工具覆盖相同的功能范围：建库、查状态、读取、检索。CLI **不提供**删除、修改 `name`/`summary`/`doc_version`（这些只在 WebUI）。推荐的 agent 接入方式是 CLI + [skills/kb/SKILL.md](../skills/kb/SKILL.md)；MCP 是可选层。
+`kb` 命令行与 MCP 工具覆盖相同的建库/查询功能范围；另有 CLI 专用的 `skill` 安装辅助命令（MCP 不需要）。CLI **不提供**删除、修改 `name`/`summary`/`doc_version`（这些只在 WebUI）。推荐的 agent 接入方式是 CLI + [skills/kb/SKILL.md](../skills/kb/SKILL.md)；MCP 是可选层。
 
 ## 基本用法
 
@@ -26,6 +26,7 @@ uv run kb [--config PATH] <command> [options]
 | `find` | FTS 在 ready 库的 name+summary 中选库 | `query`（必填） |
 | `query` | 在指定库中混合检索 | `kb_id query [--topk N] [--context N]` |
 | `get` | 查看知识库基本信息 | `kb_id` |
+| `skill` | 定位或安装内置 agent skill（`SKILL.md`） | `[--print]` / `[--install DIR]` |
 
 ## 退出码与错误
 
@@ -196,6 +197,19 @@ kb get <kb_id> [--json]
 ```
 
 返回基本信息：`kb_id`、`name`、`summary`、`status`、`source_type`、`source_ref`、`source_name`、`file_type`、`file_size`、`chunk_count`、`keep_source`、`created_at`、`updated_at`、`completed_at`、`error`，以及 `doc_version`、`source_doc`、`imported_at`、`kb_updated_at` 等别名（保留原字段名）。
+
+## skill
+
+定位/安装包内置的 `skills/kb/SKILL.md`（不需要配置或服务）：
+
+```bash
+kb skill                 # 输出 SKILL.md 的绝对路径
+kb skill --print         # 输出 SKILL.md 内容
+kb skill --install ~/.hermes/skills/kb   # 复制到 DIR/SKILL.md
+kb skill --json          # 结构化输出
+```
+
+`--install DIR` 会把 `SKILL.md` 复制到指定目录（不存在会自动创建）；目标 agent 的 skill 根目录因客户端而异，请按实际调整。
 
 ## 典型流程
 

@@ -8,11 +8,18 @@ data_dir: ~/kb_data
 max_download_bytes: 104857600
 
 embedding:
-  # 复用现有 bge-small-zh-v1.5 NPU 服务
-  url: http://127.0.0.1:8000
+  # 由用户自行提供的 OpenAI-compatible embeddings 服务
+  # 目前只支持 protocol: openai；url 是 OpenAI 兼容 base URL（通常包含 /v1）
+  protocol: openai
+  url: http://127.0.0.1:8000/v1
   model: bge-small-zh-v1.5
   dim: 512
+  api_key: ""
   timeout: 60
+  batch_size: 64
+  # 部分 BGE 模型需要查询/文档指令前缀；按所选模型设置
+  query_prefix: ""
+  passage_prefix: ""
 
 web:
   host: 127.0.0.1

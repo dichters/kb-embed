@@ -19,10 +19,15 @@ data_dir: ~/kb_data              # 数据目录（SQLite / LanceDB / 回收站 /
 max_download_bytes: 104857600    # URL 下载与 Web 上传的大小上限（字节，默认 100MB）
 
 embedding:
-  url: http://127.0.0.1:8000     # embedding 服务地址
-  model: bge-small-zh-v1.5       # 记录/日志用模型名（实际以服务 /health 返回为准）
+  protocol: openai               # 目前仅支持 openai（OpenAI-compatible embeddings API）
+  url: http://127.0.0.1:8000/v1  # OpenAI-compatible base URL（通常包含 /v1）
+  model: bge-small-zh-v1.5       # 请求中的 model 字段
   dim: 512                       # 强制校验的向量维度
+  api_key: ""                    # 可选；发送为 Authorization: Bearer
   timeout: 60                    # embedding 请求超时（秒）
+  batch_size: 64                 # 单次请求最多文本条数（1-2048）
+  query_prefix: ""               # 可选：查询文本前缀（部分 BGE 模型需要）
+  passage_prefix: ""             # 可选：文档块前缀
 
 web:
   host: 127.0.0.1                # WebUI 监听地址（决定是否暴露到局域网）
@@ -63,10 +68,14 @@ confidence:                      # 检索置信度阈值（初始估计，需用
 
 - **`data_dir`**：相对路径的 `~` 会展开；不存在时会自动创建。
 - **`max_download_bytes`**：同时限制 URL 下载和 Web 上传大小，默认 `104857600`（100 MiB）。
-- **`embedding.url`**：不应带末尾 `/`（代码会规范化）。服务必须提供：
-  - `GET /health` → JSON 包含 `status: "ok"`、`dim`、`model`（可选）
-  - `POST /embed` → 请求 `{"texts": [...], "type": "query"|"passage"}`，单次最多 64 条；响应 `{"embeddings": [[...]], "dim": 512}`
-- **`embedding.model`**：构建时优先采用 `/health` 返回的 `model` 存入元数据；此配置值仅作为回退/参考。`embedding.dim` 会与 `/health`、实际向量长度校验，不匹配时报错。
+- **`embedding.*`**：用户自行提供的 **OpenAI-compatible embeddings** 服务；本包不内置 embedding 模型或服务。目前仅支持 `protocol: openai`。
+  - `url`：OpenAI 兼容 base URL（通常包含 `/v1`；也接受完整 `.../embeddings` URL）
+  - `model`：请求 `model` 字段，同时作为库元数据的 embedding_model
+  - `dim`：必须与实际返回向量维度一致，不一致会报 `EMBEDDING_FAILED`
+  - `api_key`：可选，非空时发送 `Authorization: Bearer <api_key>`
+  - `batch_size`：单次最多提交文本条数，默认 64（1–2048）
+  - `query_prefix` / `passage_prefix`：客户端可选前缀；例如 `bge-small-zh-v1.5` 需要查询指令前缀时，可设 `query_prefix: "为这个句子生成表示以用于检索相关文章："`（具体以所选模型/服务端约定为准）
+  - `protocol`：目前校验只接受 `openai`；旧自定义 `/embed` 协议已移除
 - **`web.host` / `web.port`**：由 `kb-web` 使用；`127.0.0.1` 只允许本机（推荐搭配 SSH 隧道）；暴露局域网时务必打开 `web.auth`。
 - **`web.auth.enabled` / `token`**：启用时所有 `/api/*` 需要 `X-KB-Token` 或 `Authorization: Bearer <token>`；`/healthz` 和静态页面不需要。`enabled=true` 且 token 为空会在启动时报错。
 - **`worker.concurrency`**：当前实现只有一个 worker 线程，请保持为 `1`。
@@ -109,25 +118,24 @@ confidence:                      # 检索置信度阈值（初始估计，需用
 - `catalog.lance` 只收录 `status='ready'` 且未进回收站的库；它是**可重建的派生索引**（任何变更会从 SQLite 重建）。
 - `keep_source=false` 时原始文件不会被拷贝到库目录；但 CLI 的源路径本身不会被知识库删除。
 
-## Embedding 服务契约（现有 bge 服务）
+## Embedding 服务契约（OpenAI-compatible）
 
-默认复用本机 `bge-small-zh-v1.5` NPU 服务：
+用户自行运行任意兼容 OpenAI embeddings API 的服务（例如 Ollama、vLLM、LM Studio、Xinference、TEI 或自建服务）。目标端点：
 
 ```bash
-curl http://127.0.0.1:8000/health
-# {"status":"ok","model":"bge-small-zh-v1.5","dim":512,"backend":"rk3576-npu"}
-
-curl -X POST http://127.0.0.1:8000/embed \
+curl -X POST http://127.0.0.1:8000/v1/embeddings \
   -H 'Content-Type: application/json' \
-  -d '{"texts":["洗衣机故障代码E1"],"type":"passage"}'
-# {"embeddings":[[...512...]],"dim":512,"count":1,"latency_ms":...}
+  -H 'Authorization: Bearer <api_key>' \
+  -d '{"model":"bge-m3","input":["洗衣机故障代码E1"]}'
+# {"data":[{"object":"embedding","index":0,"embedding":[...]}],"model":"bge-m3","usage":{...}}
 ```
 
-- 构建入库用 `type: "passage"`；查询用 `type: "query"`（服务端自动加 bge 查询前缀）
-- 客户端自动按 64 条分批
-- 服务不可用时：构建会失败（`failed`，错误写入元数据）；查询直接报错，不降级
+- 客户端自动按 `embedding.batch_size`（默认 64）分批请求，并按响应 `data[].index` 排序
+- OpenAI API **没有标准 `/health`**；`kb-mcp --check` 和建库前的健康检查会用一条极小的 embeddings 探针请求验证服务可达及维度
+- `query`/`passage` 类型在标准 OpenAI API 中不存在；如需模型特定的查询前缀，用 `embedding.query_prefix` / `embedding.passage_prefix` 配置（或由服务端按其模型约定处理）
+- 服务不可用时：构建会失败（`failed`，错误写入元数据）；查询直接报错（`EMBEDDING_FAILED`），不降级
 
-> 若自行实现 embedding 服务，保持以上 HTTP 契约即可，不需要修改知识库代码。
+> 旧的 `GET /health` + `POST /embed` 自定义协议已在本版本移除。当前机器上旧 bge 服务若只提供 `/embed`，需要升级为 OpenAI-compatible 端点（或更换为兼容服务）后再升级 kb-embed。
 
 ## 环境变量
 

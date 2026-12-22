@@ -120,3 +120,18 @@ def test_cli_import_doc_version_passed(monkeypatch, capsys):
     assert rc == 0
     assert seen["doc_version"] == "v1.2"
     assert json.loads(capsys.readouterr().out)["kb_id"] == "kb1"
+
+
+def test_cli_skill_path_and_install(tmp_path, capsys):
+    rc = cli.main(["skill", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["path"].endswith("SKILL.md")
+
+    target = tmp_path / "agent-skills" / "kb"
+    rc = cli.main(["skill", "--install", str(target), "--json"])
+    assert rc == 0
+    installed = json.loads(capsys.readouterr().out)["installed"]
+    assert installed == str(target / "SKILL.md")
+    content = (target / "SKILL.md").read_text(encoding="utf-8")
+    assert "name: kb-embed" in content

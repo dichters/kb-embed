@@ -62,7 +62,7 @@
                                    │
                 ┌──────────────────┼───────────────────┐
                 ▼                  ▼                   ▼
-       bge embedding 服务     LanceDB 每库索引      SQLite meta.db
+   OpenAI-compatible embedding 服务   LanceDB 每库索引    SQLite meta.db
        (127.0.0.1:8000)     ~/kb_data/<kb_id>/    （元数据/状态/去重）
 ```
 
@@ -132,7 +132,7 @@ CREATE UNIQUE INDEX kb_dedupe ON kb(file_type, file_md5)
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `chunk_index` | int32 | 文档内顺序号（从 0 开始），唯一保留的定位字段 |
-| `vector` | fixed-size list\<float32>[512] | bge-small-zh-v1.5 embedding |
+| `vector` | fixed-size list\<float32>[dim] | 用户配置的 embedding 服务输出 |
 | `text` | string | chunk 文本 |
 
 - 向量检索：**不建向量索引**（FLAT/精确暴力检索）。几万条内延迟与精度可接受；若未来规模变大再评估。
@@ -189,10 +189,10 @@ building ──(构建成功且 summary 非空)──▶ ready
 
 ### 4.3 worker 流程
 
-1. 领取 `building` 任务（单个 worker 串行；构建耗时主要在 NPU embedding，可加简单并发控制）。
+1. 领取 `building` 任务（单个 worker 串行；构建耗时主要在 embedding 服务，可加简单并发控制）。
 2. 文本提取：PDF → 文本层优先 **pypdfium2**（PDFium，pip 依赖、纯 CPU、Apache/BSD 许可；失败/空文本时可选回退 `pdftotext -layout`（若系统安装）→ `pypdf`）；**当文本层为空或少于 `ocr.min_text_chars`，或 `ocr.mode=always` 时，使用 CPU 的 Indra OCR**（`indra-ocr`，ONNX Runtime，不占 NPU；默认 `ocr.math=false`，首次 OCR 下载约 110MB 模型并缓存；`ocr.model_dir` 可指向本地模型目录）；HTML → trafilatura；MD/TXT → 直接读（UTF-8）。提取结果仍为空 → 失败并报错。
 3. 切块：复用 `chunk_text.py`（见 4.4），给每块编号 `chunk_index`。
-4. Embedding：调用 bge 服务 `POST /embed`，`{"texts": [...], "type": "passage"}`，每次 ≤64 条分批；查询用 `type: "query"`（服务端自动加 bge 前缀）。调用前 `/health` 校验服务可用及 `dim=512`；失败重试（有限次）后仍失败 → 任务失败。
+4. Embedding：调用用户提供的 OpenAI-compatible 服务 `POST {embedding.url}/embeddings`，请求 `{"model": ..., "input": [...]}`，按 `batch_size`（默认 64）分批；查询/文档的前缀由 `embedding.query_prefix` / `embedding.passage_prefix` 可选配置。调用前用一条探针请求校验服务可用及 `dim`；失败重试（有限次）后仍失败 → 任务失败。
 5. 在 `.tmp/<kb_id>/index.lance` 建 LanceDB 表 `chunks` 并建 ngram FTS 索引；核对行数=chunk 数。
 6. 原子提交：临时目录 rename 到 `~/kb_data/<kb_id>/`；更新 SQLite：`chunk_count`、`embedding_model`、`embedding_dim`、`completed_at`。
 7. 状态收尾（读取完成时的最新 `summary`）：
@@ -242,7 +242,7 @@ building ──(构建成功且 summary 非空)──▶ ready
 ### 5.3 `query(kb_id, query, topk=5)` —— 第二步单库检索
 
 - 必须指定 `kb_id` 且该库状态为 `ready`（其他状态 → 明确错误）。
-- 单库内混合检索：向量（bge small zh）+ FTS（ngram）+ RRF 融合 rerank；FLAT 暴力向量检索。
+- 单库内混合检索：向量（用户配置的 OpenAI-compatible embedding）+ FTS（ngram）+ RRF 融合 rerank；FLAT 暴力向量检索。
 - `query` 文本需要 embedding 时必须用 `type="query"`。
 - embedding 服务不可用/超时 → **直接报错**，不降级到纯 FTS。
 - 返回：
@@ -308,9 +308,11 @@ WebUI 监听主机/端口、是否启用认证（token）由后端配置文件�
 ```yaml
 data_dir: ~/kb_data
 embedding:
-  url: http://127.0.0.1:8000
+  protocol: openai
+  url: http://127.0.0.1:8000/v1
   model: bge-small-zh-v1.5
   dim: 512
+  api_key: ""
 web:
   host: 127.0.0.1
   port: 8080
@@ -329,8 +331,8 @@ worker:
 
 - Python venv（`uv` 管理，`pyproject.toml` + `uv.lock` 锁定）：lancedb（验证过的版本）、pyarrow、fastapi、uvicorn、trafilatura、httpx/requests、pydantic、mcp 等。
 - 系统依赖：无强制系统依赖；PDF 文本层用 `pypdfium2`，扫描件 OCR 用 `indra-ocr`（pip 依赖：onnxruntime/opencv-python-headless/pypdfium2/huggingface_hub）；若系统另装了 `poppler-utils`，其 `pdftotext` 可作为文本层回退路径。
-- 服务：systemd 用户服务 `kb-service`（WebUI + worker），建议 linger 开启；已有 `bge-embedding.service` 提供 embedding。
-- **建议**：bge-embedding 服务目前监听 `0.0.0.0:8000` 且无认证；知识库只在本机调用，建议改为 `127.0.0.1:8000`。
+- 服务：systemd 用户服务 `kb-web.service`（WebUI + worker），建议 linger 开启；embedding 服务由用户自行提供（OpenAI-compatible `/embeddings`）。
+- 安全建议：embedding 服务若只供本机使用，尽量监听 `127.0.0.1` 或加鉴权。
 
 ### 7.3 安全与边界
 

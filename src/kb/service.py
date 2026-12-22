@@ -70,8 +70,13 @@ class KnowledgeBaseService:
         self.db = MetadataDB(config.data_dir)
         self.embedding = embedding_client or EmbeddingClient(
             config.embedding_url,
+            model=config.embedding_model,
+            api_key=config.embedding_api_key,
             timeout=config.embedding_timeout,
+            batch_size=config.embedding_batch_size,
             expected_dim=config.embedding_dim,
+            query_prefix=config.embedding_query_prefix,
+            passage_prefix=config.embedding_passage_prefix,
         )
 
     # ------------------------------------------------------------------ ids

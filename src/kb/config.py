@@ -18,10 +18,15 @@ class Config:
     """Runtime configuration. Defaults match config.example.yaml."""
 
     data_dir: Path = field(default_factory=lambda: DEFAULT_DATA_DIR.expanduser())
-    embedding_url: str = "http://127.0.0.1:8000"
+    embedding_protocol: str = "openai"
+    embedding_url: str = "http://127.0.0.1:8000/v1"
     embedding_model: str = "bge-small-zh-v1.5"
     embedding_dim: int = 512
     embedding_timeout: float = 60.0
+    embedding_api_key: str = ""
+    embedding_batch_size: int = 64
+    embedding_query_prefix: str = ""
+    embedding_passage_prefix: str = ""
     web_host: str = "127.0.0.1"
     web_port: int = 8080
     web_auth_enabled: bool = False
@@ -170,10 +175,17 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
 
     cfg = Config(
         data_dir=data_dir,
-        embedding_url=_as_str(embedding.get("url"), "http://127.0.0.1:8000").rstrip("/"),
+        embedding_protocol=_as_str(embedding.get("protocol"), "openai"),
+        embedding_url=_as_str(
+            embedding.get("url"), "http://127.0.0.1:8000/v1"
+        ).rstrip("/"),
         embedding_model=_as_str(embedding.get("model"), "bge-small-zh-v1.5"),
         embedding_dim=_as_int(embedding.get("dim"), 512),
         embedding_timeout=_as_float(embedding.get("timeout"), 60.0),
+        embedding_api_key=_as_str(embedding.get("api_key"), ""),
+        embedding_batch_size=_as_int(embedding.get("batch_size"), 64),
+        embedding_query_prefix=_as_str(embedding.get("query_prefix"), ""),
+        embedding_passage_prefix=_as_str(embedding.get("passage_prefix"), ""),
         web_host=_as_str(web.get("host"), "127.0.0.1"),
         web_port=_as_int(web.get("port"), 8080),
         web_auth_enabled=_as_bool(auth.get("enabled"), False),
@@ -211,6 +223,18 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     )
     if cfg.web_auth_enabled and not cfg.web_auth_token:
         raise ValueError("web.auth.enabled 为 true 时必须配置 web.auth.token")
+    if cfg.embedding_protocol != "openai":
+        raise ValueError("embedding.protocol 目前仅支持 openai")
+    if not cfg.embedding_model.strip():
+        raise ValueError("embedding.model 不能为空")
+    if (
+        cfg.embedding_dim <= 0
+        or cfg.embedding_timeout <= 0
+        or not 1 <= cfg.embedding_batch_size <= 2048
+    ):
+        raise ValueError(
+            "embedding 参数非法: dim>0, timeout>0, batch_size=1..2048"
+        )
     if cfg.chunk_first_max < 1 or cfg.chunk_window < 1 or cfg.chunk_backoff < 0:
         raise ValueError("chunking 参数非法: first_max>=1, window>=1, backoff>=0")
     if cfg.ocr.mode not in ("fallback", "always"):

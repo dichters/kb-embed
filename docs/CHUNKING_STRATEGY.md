@@ -133,8 +133,8 @@ python chunk_text.py <input.txt> [output.json] [--first-max 20] [--window 120] [
 
 1. 提取文本（PDF/HTML/MD/TXT），空文本要报错
 2. 用 `chunk_text()` 切块（传入配置的 `first_max/window/backoff`）
-3. 为每个 chunk 赋 `chunk_index`（顺序号）并调 embedding 服务
-   （`POST /embed`，`{"texts": [...], "type": "passage"}`；查询用 `type: "query"`）
+3. 为每个 chunk 赋 `chunk_index`（顺序号）并调用户提供的 OpenAI-compatible embedding 服务
+   （`POST {embedding.url}/embeddings`，`{"model": ..., "input": [...]}`；查询/文档前缀按模型配置）
 4. 存入 LanceDB（`chunk_index`、`vector`、`text` 三列）
 5. 建 FTS 索引：在 `text` 上使用 ngram tokenizer（具体 API 以锁定的 lancedb 版本为准）
 6. 检索用混合模式：`table.search(query_type="hybrid").vector(qv).text(q).rerank(RRFReranker())`
